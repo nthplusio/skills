@@ -456,6 +456,27 @@ class Capacity(GoalRuns):
                 self.assertIn(f"original {term}", refusal)
                 self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
 
+    def test_release_is_refused_while_reserve_would_bind_the_unbound_title(self):
+        sync, _, worker, brief, captured = self.late_worker()
+        dates = {**self.research, "pathsAllowed": ["dates/**"]}
+        moved = {**dates, "pathsAllowed": ["moved/**"]}
+        # Two more retirements, so that sync will later take the plan that moves dates' paths.
+        for plan, goal in ((moved, "Compare more dates"), (dates, "Compare all dates")):
+            self.assertEqual(sync(plan, goal=goal).returncode, 0)
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        self.inventory(worker, {**worker, "handle": "T-two", "title": self.retired("other")[-1]["title"]})
+        release = ("release", "--task", "dates", "--evidence", "Its paths moved")
+        records = [self.workspace / name for name in ("state.json", "lifecycle.json", "quality.json")]
+        before = [path.read_bytes() for path in records]
+        self.assertIn("reserve --task dates --reuse T-old", self.refused(*release))
+        self.assertIn("reserve --task dates --reuse T-old", self.refused(*release[:3]))
+        self.assertEqual([path.read_bytes() for path in records], before)
+        done = sync(moved, goal="Compare more dates")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("original paths", self.refused("reserve", "--task", "dates", "--reuse", "T-old"))
+        self.ok(*release)
+        self.assertEqual(self.retired("dates")[0]["witnessed"]["handle"], "T-old")
+
     def unbindable(self, *later):
         """dates is listed working under its first title, which a sync retired before anyone was briefed on it. Its
         brief went out under the next title, and the plan then widened its paths, so no dispatch of T-old is true."""
@@ -549,14 +570,20 @@ class Capacity(GoalRuns):
         worker = {"handle": "T-old", "state": "working", "title": title, "archived": False}
         self.inventory(worker)
         used = self.ok("reconcile")["capacity"]["used"]
-        self.ok("release", "--task", "build", "--evidence", "Its brief was never saved")
+        release = ("release", "--task", "build", "--evidence", "Its brief was never saved")
+        self.assertIn("reserve --task build --reuse T-old", self.refused(*release))  # an unseated title always binds
+        self.grant("allow-push", "push", "build")  # but not while an effect on its task is unsettled
+        op = self.ok("effect", "--intend", "push", "--target", "build", *self.writer())["operation"]["id"]
+        self.ok(*release)
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "Nothing was pushed", *self.writer())
         self.inventory({**worker, "state": "idle"})
         self.assertEqual(self.ok("reconcile")["capacity"]["used"], used)
         self.assertEqual(self.retired("build")[0]["witnessed"]["handle"], "T-old")
         self.assertEqual(self.ok("reserve", "--task", "build")["title"], title + " r2")
         self.inventory({**worker, "state": "idle"})
         self.ok("release", "--task", "build")
-        self.ok("close", "--handle-id", "T-old", "--owner-agreed")
+        closed = self.inventory({**worker, "state": "idle", "archived": True})
+        self.ok("record-close", "--evidence", closed["id"], *self.writer())  # a run with grants closes this way
         self.assertEqual(self.ok("reconcile")["capacity"]["used"], used - 1)
 
     def test_a_seat_model_that_moved_does_not_rerun_a_task_a_plan_only_left_out(self):

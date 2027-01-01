@@ -3815,6 +3815,8 @@ def release_witnessed(run, row, slot, state, evidence):
     if claim and claim["status"] != "done":
         raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
     handle = state["gate"]["handle"]
+    if not sibling("eligibility").read(run).check(name, "reserve", handle)[0]:  # reserve would bind it now
+        raise Refusal(state["gate"]["message"])
     first = run.starts.active[slot["title"]][handle]
     if slot not in row.setdefault("releases", []):  # sync has not retired this title yet
         row["releases"].append(slot)

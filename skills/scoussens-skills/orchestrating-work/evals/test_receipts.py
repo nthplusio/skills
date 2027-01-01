@@ -303,7 +303,7 @@ class ReservationReceipts(GoalRuns):
         self.refused("reserve", "--task", "dates")
         self.original("hold", "pause", "Wait", release="Owner says go")
         self.record("pause", "hold", "Wait", "--scope", "goal")
-        self.refused("release", "--task", "dates")
+        self.refused("release", "--task", "dates", "--evidence", "No reservation")
         self.bind("dates", "T-one")
         self.assert_accounting_only("dates", observation)
 
