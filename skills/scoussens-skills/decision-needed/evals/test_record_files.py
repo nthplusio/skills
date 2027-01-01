@@ -338,6 +338,20 @@ class StoppedMigration(RecordsTest):
         self.ok("migrate")
         self.ok(*answer[:4])
 
+    def test_a_claim_the_records_do_not_hold_is_confirmed_before_migrate(self):
+        self.stop()
+        records, aside = self.ledger.with_suffix(""), self.ledger.parent / "aside"
+        records.rename(aside)  # so an older copy of the script, or a merge, can bring a claimed card to the file
+        self.add("Later?")
+        self.ok("shown", "D5", "--claim")
+        aside.rename(records)
+        shown = ("shown", "D5", "--where", "reply 2")
+        self.refused(self.run_cli(*shown), "D5 is claimed", "delete the D*.json records", self.FINISH)
+        for file in records.glob("D*.json"):
+            file.unlink()
+        self.ok(*shown)
+        self.ok("migrate")
+
     def test_repeating_migrate_gives_what_an_uninterrupted_one_gives(self):
         start = self.ledger.read_bytes()
         self.ok("migrate")
