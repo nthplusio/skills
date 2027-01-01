@@ -600,8 +600,8 @@ class Upgrade(base.Workspace):
         if self.legacy:
             self.assertIn("Confirm the former launch limit", self.refused(*args))
         for day in (15, 16):
-            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
-                          "--ruling", "Two across the goal", "--at", f"2026-12-{day}T12:00:00Z")
+            self.decision(*base.imported("Launch ceiling?", "Two across the goal", where=f"owner message {day}",
+                                         at=f"2026-12-{day}T12:00:00Z"))
         self.link_answer("D2", "budget", ceiling=2)
         self.write("budget", "--decision", "D2", "--ceiling", 2)
         self.original("owner message 15", "ruling", "Only one start", at="2026-12-15T12:00:00Z",
@@ -619,8 +619,8 @@ class Upgrade(base.Workspace):
 
     def test_ceiling_counts_starts_and_reservations_in_successor_runs(self):
         self.recover("migrate", *self.apply)
-        self.decision("import", "--kind", "ask", "--question", "How many launches?", "--where", "owner message",
-                      "--ruling", "Two across the goal", "--at", "2026-12-15T12:00:00Z")
+        self.decision(*base.imported("How many launches?", "Two across the goal", where="owner message",
+                                     at="2026-12-15T12:00:00Z"))
         self.assertIn("answered", self.write("budget", "--decision", "D1", "--unlimited", code=1))
         self.link_answer("D2", "budget", ceiling=2)
         budget = self.write("budget", "--decision", "D2", "--ceiling", 2)["launchBudget"]
@@ -654,8 +654,8 @@ class Upgrade(base.Workspace):
         self.assertEqual(refreshed["policyHistory"][-1]["settings"], frozen["settings"])
         self.assertEqual(refreshed["settings"]["sources"]["limits.dispatches"], "repository")
         for day, answer in ((15, "Up to three"), (16, "Remove the limit")):
-            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
-                          "--ruling", answer, "--at", f"2026-12-{day}T12:00:00Z")
+            self.decision(*base.imported("Launch ceiling?", answer, where=f"owner message {day}",
+                                         at=f"2026-12-{day}T12:00:00Z"))
         self.link_answer("D2", "budget", ceiling=3)
         self.write("budget", "--decision", "D2", "--ceiling", 3)
         self.assertIn("new ruling", self.write("budget", "--decision", "D2", "--unlimited", code=1))
@@ -667,8 +667,8 @@ class Upgrade(base.Workspace):
         self.original("owner message 16", "ruling", "Keep the limit", at="2026-12-16T12:00:00Z",
                       purpose="budget", ceiling=3, revision="v2")
         self.assertIn("D3", self.ok("next")["launchBudget"]["reason"])
-        self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", "owner message 17",
-                      "--ruling", "Review later", "--at", "2026-12-17T12:00:00Z")
+        self.decision(*base.imported("Launch ceiling?", "Review later", where="owner message 17",
+                                     at="2026-12-17T12:00:00Z"))
         self.link_answer("D4", "budget")
         self.write("budget", "--decision", "D4", "--unlimited", code=1)
         history = json.loads(self.goal.read_bytes())["launchPolicy"]

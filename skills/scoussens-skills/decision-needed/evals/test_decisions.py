@@ -62,7 +62,22 @@ class CliTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return Result(done)
 
+    def on_form(self, args):
+        """args as import takes them: --question and --kind, which say what was decided, become a filled form."""
+        if args[0] != "import" or "--question" not in args:
+            return args
+        rest, said = list(args[1:]), {"--kind": "ask"}
+        for flag in ("--question", "--kind"):
+            if flag in rest:
+                at = rest.index(flag)
+                said[flag] = rest[at + 1]
+                del rest[at:at + 2]
+        file = self.root / "imported.json"
+        file.write_text(json.dumps(self.form(said["--question"], said["--kind"])), encoding="utf-8")
+        return ("import", str(file), *rest)
+
     def ok(self, *args, **kwargs):
+        args = self.on_form(args) if args else args
         if args and args[0] == "answer":
             args = (*args, "--source", "owner")
             if "--where" not in args:
@@ -501,7 +516,7 @@ class Edit(CliTest):
                          ("consequence", old, "--kind", "none", "--what", "Nothing follows"),
                          ("import", "--id", old, "--question", "Reuse?", "--at", "2026-12-01T10:00:00Z", "--ruling", "Yes")]:
                 with self.subTest(args=args):
-                    self.refused(self.run_cli(*args), old, "D3")
+                    self.refused(self.run_cli(*self.on_form(args)), old, "D3")
                     self.assertEqual(self.ledger.read_bytes(), before)
         self.ok("shown", "D3", "--where", "reply 3")
         self.ok("answer", "D3", "--ruling", "Yes")
@@ -750,7 +765,7 @@ class Files(CliTest):
         self.assertFalse(self.ledger.exists())
         self.version_7()
         before = self.ledger.read_bytes()
-        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "import", "--question", "A?", "--ruling",
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), *self.on_form(("import", "--question", "A?")), "--ruling",
                                b"bad \xff byte", "--at", "2026-12-14T09:30:00Z", "--ledger", str(self.ledger)],
                               cwd=str(self.work), env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
@@ -1121,10 +1136,10 @@ class Render(CliTest):
         self.add(long)
         self.ok("shown", "D1", "--where", "reply 1")
         self.ok("answer", "D1", "--ruling", "Yes.")
-        self.ok("import", "--question", sentence(30), "--ruling", "Yes.", "--at", "2026-12-14T09:30:00-06:00")
+        self.ok("import", "--question", sentence(30, "?"), "--ruling", "Yes.", "--at", "2026-12-14T09:30:00-06:00")
         first, second = self.rows(self.render())
         self.assertIn(f"| {long} |", first)
-        self.assertIn(f"| {sentence(30)} |", second)
+        self.assertIn(f"| {sentence(30, '?')} |", second)
         self.assertNotIn("…", first + second)
 
     def test_leaves_out_a_section_with_nothing_in_it_and_says_so_for_an_empty_ledger(self):
@@ -1494,16 +1509,16 @@ class Limits(CliTest):
 
 
 class Import(CliTest):
-    """A decision closed before the ledger held it, as on a page kept by hand, goes in as one row."""
+    """A decision closed before the ledger held it, as on a page kept by hand, goes in from a form."""
 
     AT = "2026-12-14T09:30:00-06:00"
 
     def setUp(self):
         super().setUp()
-        self.version_7()  # flags import a decision only here; test_forms.py covers a version 8 ledger's forms
+        self.version_7()  # test_forms.py covers a version 8 ledger
 
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
-        self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
+        self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons?",
                                  "--ruling", "D19a", "--at", self.AT, "--where", "message 40").out, "D19\n")
         entry = self.entry("D19")
         self.assertEqual((entry["kind"], entry["status"], entry["legacy"], entry["shown"], entry["added"]),
@@ -1511,10 +1526,10 @@ class Import(CliTest):
         self.assertEqual(entry["ruling"], {"text": "D19a", "at": self.AT, "where": "message 40"})
         self.assertEqual(self.data()["nextId"], 20)
         self.assertEqual(self.add("Next?"), "D20")  # a new decision is numbered on from the imported one
-        self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one.", "--ruling", "Yes.",
+        self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one?", "--ruling", "Yes.",
                                  "--at", self.AT).out, "D7\n")
         self.assertEqual(self.data()["nextId"], 21)  # an id below the highest moves nothing
-        self.assertEqual(self.ok("import", "--question", "No number given.", "--ruling-file", "-", "--at", self.AT,
+        self.assertEqual(self.ok("import", "--question", "No number given?", "--ruling-file", "-", "--at", self.AT,
                                  stdin=b"Do it.\n").out, "D21\n")
         self.assertEqual(self.entry("D21")["ruling"]["text"], "Do it.\n")
 
@@ -1528,22 +1543,22 @@ class Import(CliTest):
         self.assertEqual((d2["kind"], d2["status"], d2["ruling"]["text"]), ("decided", "vetoed", "No, run them."))
 
     def test_an_imported_decision_waits_on_nobody_and_is_one_row_of_the_page(self):
-        self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons.", "--ruling",
+        self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons?", "--ruling",
                 "D19a", "--at", self.AT)
         self.assertEqual(self.summary(), "Decisions: none open.")
         self.assertEqual(len(self.ok("check").out.splitlines()), 1)  # no field of a card is asked of it
         self.assertEqual(self.ok("card", "--unshown").out, "nothing is waiting to be shown\n")
         page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
-        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons. | Answered: \u201cD19a\u201d | "
+        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons? | Answered: \u201cD19a\u201d | "
                       "2026-12-14 |", page)
         self.assertNotIn("Waiting on you", page)
         self.refused(self.run_cli("answer", "D19", "--ruling", "Again."), "answered once")
         self.assertTrue(Path(self.ok("notes", "D19").out.strip()).is_file())  # its old card and evidence go here
 
     def test_import_refuses_what_it_cannot_record_as_closed(self):
-        self.ok("import", "--id", "D19", "--question", "One.", "--ruling", "Yes.", "--at", self.AT)
+        self.ok("import", "--id", "D19", "--question", "One?", "--ruling", "Yes.", "--at", self.AT)
         before = self.ledger.read_bytes()
-        q = ["import", "--question", "Two."]
+        q = ["import", "--question", "Two?"]
         for args, needles in (
                 (q + ["--ruling", "Yes."], ["--at", "submit"]),
                 (q + ["--at", self.AT], ["--ruling", "--withdrawn"]),
@@ -1554,10 +1569,10 @@ class Import(CliTest):
                 (q + ["--ruling", "  ", "--at", self.AT], ["owner's own words"]),
                 (q + ["--withdrawn", " ", "--at", self.AT], ["reason"]),
                 (q + ["--ruling", "Yes.", "--at", "yesterday"], ["offset"]),
-                (["import", "--question", sentence(31), "--ruling", "Yes.", "--at", self.AT],
-                 ["--question is 31 words", "notes"])):
+                (["import", "--question", sentence(31, "?"), "--ruling", "Yes.", "--at", self.AT],
+                 ["question is 31 words", "notes"])):
             with self.subTest(args=args):
-                self.refused(self.run_cli(*args), *needles)
+                self.refused(self.run_cli(*self.on_form(args)), *needles)
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
@@ -2607,7 +2622,7 @@ class FollowUps(CliTest):
 
     def test_import_records_a_closed_decision_as_ruled_before_follow_ups(self):
         self.version_7()
-        self.ok("import", "--question", "Use the shorter name.", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
+        self.ok("import", "--question", "Use the shorter name?", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
                 "--id", "D19")
         self.assertIsNone(self.entry("D19")["consequences"])
         self.assertEqual(self.summary(), "Decisions: none open.")

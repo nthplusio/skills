@@ -997,8 +997,8 @@ t.check('--result-file', path)
 
         from test_continuation import Checkpoint
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Which time zone?", "--where", "new",
-                          "--ruling", "Use local time", "--at", "2026-01-02T10:00:00+00:00")
+        Checkpoint.decide(self, *imported("Which time zone?", "Use local time", where="new",
+                                          at="2026-01-02T10:00:00+00:00"))
         Checkpoint.decide(self, "supersede", "D1", "--by", "D2")
         self.assertFalse(self.ok("next")["quality"]["allCovered"])
         self.link_answer("D2", purpose="design")

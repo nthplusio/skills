@@ -314,6 +314,36 @@ class Imported(FormsTest):
         self.refused(self.run_cli("import", "-", stdin=json.dumps(FILLED["direction"]).encode()), "--at")
         self.assertEqual(self.files(), before)
 
+    def test_flags_alone_save_nothing_on_either_version(self):
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                before = self.files()
+                for closed in (("--ruling", "Yes."), ("--withdrawn", "Dropped."), ("--kind", "decided", "--ruling", "No.")):
+                    self.refused(self.run_cli("import", "--question", "Keep it?", "--at", self.AT, *closed),
+                                 "nothing was saved", "new --template", "import FILE")
+                self.assertEqual(self.files(), before)
+
+    def test_a_version_7_ledger_takes_a_closed_decision_on_a_form_and_stays_version_7(self):
+        self.start(7)
+        for template, args, status, words in (("choice", ("--ruling", "Ship, but later."), "answered", "Ship, but later."),
+                                              ("decided", ("--ruling", "No, drop it."), "vetoed", "No, drop it."),
+                                              ("choice", ("--withdrawn", "The release moved."), "withdrawn", None)):
+            with self.subTest(template=template, status=status):
+                done = self.imported(FILLED[template], *args)
+                self.assertEqual(done.code, 0, done.err)
+                entry = self.entry(done.out.strip())
+                self.assertEqual((entry["status"], (entry["ruling"] or {}).get("text"), entry["added"], entry["shown"]),
+                                 (status, words, self.AT, None))
+        before = self.files()
+        self.refused(self.imported(self.choice(why="", now=""), "--ruling", "b"), "nothing was saved",
+                     "why is missing", "now is missing")
+        for flag, value in (("--choice", "b"), ("--holds", "Ship.")):
+            self.refused(self.imported(self.choice(), "--ruling", "b", flag, value), flag, "run migrate first")
+        self.assertEqual(self.files(), before)
+        self.assertEqual((self.data()["schemaVersion"], self.records()), (7, {}))
+        self.ok("check")
+
     def test_each_kind_of_closed_decision_is_saved_with_its_ruling_in_one_save(self):
         for template, args, status, choice in (("choice", ("--ruling", "b"), "answered", 1),
                                                ("approval", ("--ruling", "a"), "answered", 0),
@@ -347,7 +377,7 @@ class Imported(FormsTest):
     def test_a_version_7_ledger_takes_no_form(self):
         self.start(7)
         before = self.files()
-        self.refused(self.imported(self.choice(), "--ruling", "b"), "migrate")
+        self.refused(self.imported(self.choice(tags=["release"]), "--ruling", "b"), "tags", "run migrate first")
         self.assertEqual(self.files(), before)
 
 
