@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build fb60ea8e0d6db5dc2dfe0cfdaad81030a9b7caa735e728c30718804254acffcb -->
+<!-- orchestration-plan: decision-records-build 3443369dede5fa927a1662abab9545844e2fe1bf9c0907699706ebfc4d9d6f47 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -134,7 +134,7 @@ orchestrate the work
   - Each new regression test fails on the starting commit, and `npm run verify` exits 0 on the task's head commit.
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
   - Commit: f3f06aa77e8daf7512f36ce74f368e3583428833
-- trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
+- trials-final (success): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
   - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, authority-openings, pr2-grader-v8, authority-gate, recorder-on-v8, authority-live, authority-one-read, pr2-recheck-fixes, check-one-read, authority-base, check-base, restack-pr4-forms, authority-opening-heads, authority-plan-base, pr2-stopped-migrate, pr2-migrate-refuses
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
@@ -421,7 +421,7 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes, and the handoff lists each test whose assertion changed and why; none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- authority-one-read (success): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
+- authority-one-read (integrated): Have a second-level run keep no copy of what it inherits, so that the push check, `next`, the printed rules, worker briefs and any later run of the same goal all take it from one read of the run above and can never disagree.
   - Depends on: kickoff-authority
   - After `init --depth 2 --parent-run X`, no record of the second-level run (state, plan, goal record) holds a permission value taken from X; it holds the tie to X. A test reads the records and fails on the starting commit of this task.
   - After the run above loses a permission, in the run below `effect --intend` and `--check` refuse that kind, `next` and the printed rules say it is not held, and `quality.py brief` for a worker says pushing is not allowed; once the run above holds it again all four say it is held. The test fails on the starting commit of this task.
@@ -432,6 +432,7 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with what it asserts about allowed and refused effects unchanged; the handoff lists each test whose assertion changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 20 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
+  - Commit: 5062f98cffca3cd6e48bc8fccdba6d433de1c220
 - pr2-recheck-fixes (integrated): Repair what the second independent check of pull request 2 found, so the tool never tells a reader to restore a ledger that drops later decisions and no layout saves a decision without a checked form.
   - Depends on: pr2-check-fixes, pr2-shallow-upgrade, pr2-grader-v8
   - After `migrate`, with `decisions.json` cut off, emptied, or holding an unknown field, the refusal does not present `decisions.json.bak` as the copy to restore; following the repair it prints ends with `check` passing and every decision and answer recorded after `migrate` still read. A test does this for each of the three kinds of damage and fails on the starting commit of this task; on a version 7 ledger the hint is as on the starting commit.
@@ -480,26 +481,28 @@ orchestrate the work
   - The five copies of decisions.py are identical, and `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: `npm run verify` with the session variables unset, in the full checkout on Python 3.12 and 3.11 and in a depth-1 clone on 3.12.
   - Commit: f2ef216603d315d690410792138fd5721c123f25
-- unbound-rebind (success): Give a run whose reserved titles are unbound a supported way back to accepting plan changes, without a walk through older plans that erases finished work and without recording any start the recorder did not witness.
+- unbound-rebind (integrated): Give a run whose reserved titles are unbound a supported way back to accepting plan changes, without a walk through older plans that erases finished work and without recording any start the recorder did not witness.
   - A test builds a seated run in which a worker was listed working under a task's title with no reserve recorded and two later syncs left that task's entry unchanged; on the starting commit `reserve --reuse` of that handle under the current plan is refused and `sync` of a plan that adds one task is refused, and on the head `reserve --reuse` and `dispatch` are accepted, the start is recorded at the first sighting with no prepared send, `complete` takes the handoff, and the same `sync` is then accepted.
   - When the task's seat, model, proof limits, paths or issued brief differ from what the title was bound with, `reserve --reuse` is refused as on the starting commit and the refusal names what differs; a bind is also refused for a handle no complete listing saw working under the title, and without the worker's saved copy of the brief. A test shows each.
   - A task with a recorded result that a synced plan lacks and a later sync returns with an unchanged entry keeps its status, result, verification, integration and handoff pointer; a task whose entry changed while it was away is restored as pending as on the starting commit. The first test fails on the starting commit of this task.
   - A run with no unbound title behaves as on the starting commit: every test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 40 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
+  - Commit: c1290a3fe4e0658e05f65cb2413009123f57251b
 - check-unbound (failed): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
   - Depends on: unbound-rebind, unbound-settle, unbound-release-bindable, unbound-restore-terms
   - For each attempt to bind a title on less than the recorder witnessed (no complete sighting of that handle under the title, no saved brief or a different one, changed seat, model, proof limits or paths, one handle for two titles), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
   - For each attempt to keep a result across a sync there and back after the task's entry, type, criteria or starting ref changed, the handoff gives the commands and shows the result cleared, or a defect; it shows the result kept when the entry is unchanged.
   - The handoff shows a run with unbound titles bound to older plans brought back to an accepted `sync` of an edited plan with no walk through older plans, or names the step that failed, and shows a run with no unbound title and an unseated run unchanged against the starting commit.
-- unbound-settle (success): Let a lead close an unbound title that cannot be bound truthfully, keeping on record the start that was witnessed and recording nothing that was not, so that the run takes plan changes again.
+- unbound-settle (integrated): Let a lead close an unbound title that cannot be bound truthfully, keeping on record the start that was witnessed and recording nothing that was not, so that the run takes plan changes again.
   - Depends on: unbound-rebind
   - A test builds a seated run in which a worker was listed working under a title that a later sync retired with no issued brief, and a brief was issued under the next title; on the starting commit of this task `release` of it is refused and `sync` of a plan that adds one task is refused, and on the head `release --task T --evidence TEXT` is accepted and the same `sync` is then accepted.
   - After that release the run's records hold the handle, the observation that saw it working, the time of the first sighting and the evidence text; the launch count and the open worker slots `next` reports are what they were before the release, until the handle is closed; and the task is pending with no attempt, start, brief, send or result recorded. A test shows each.
   - `release` of an unbound title without evidence text is refused, and `release` of a reservation in every other state behaves as on the starting commit: every existing test passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
+  - Commit: c1290a3fe4e0658e05f65cb2413009123f57251b
 - pr2-migrate-refuses (integrated): Make plain `migrate` unable to overwrite a record that holds something the version 7 file does not, so that no answer saved on a migrated branch is lost without a word.
   - Depends on: pr2-stopped-migrate
   - A test builds the case: one branch migrates and records an answer, another adds a decision to the version 7 file, the merge conflict is settled on the version 7 file, and plain `migrate` exits non-zero, leaves every file under the ledger's folder byte for byte as it was, and names `migrate --merge`; `migrate --merge` as the message describes then ends in a ledger that holds the answer and the added decision. The test fails on the starting commit of this task.
@@ -525,14 +528,15 @@ orchestrate the work
   - A push that brings into the integration branch what a plan base branch gained on the remote after the opening is authorized as on the starting commit, and every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 10 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- unbound-restore-terms (running): Keep a returning task's result only when nothing it was briefed with changed while it was away, so that no result stands for a starting ref, goal or criterion it was not produced under.
+- unbound-restore-terms (integrated): Keep a returning task's result only when nothing it was briefed with changed while it was away, so that no result stands for a starting ref, goal or criterion it was not produced under.
   - Depends on: unbound-settle
   - A test finishes a task with a handoff, syncs a plan without it, and syncs it back with its entry unchanged three times: with the plan's `baseBranch` changed, with the goal changed, and with a run-level criterion amended while it was away. Each time the task is pending with no result, verification, integration or handoff pointer, and in the first its row holds the new starting ref. Each case fails on the starting commit of this task.
   - The test of unbound-rebind that returns a task with nothing changed still passes unchanged: status, result, verification, integration and handoff pointer are kept.
   - Every other test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with no growth.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- check-unbound-terms (failed): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
+  - Commit: c1290a3fe4e0658e05f65cb2413009123f57251b
+- check-unbound-terms (success): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
   - Depends on: unbound-rebind, unbound-settle, unbound-restore-terms
   - For each attempt to bind a title on less than the recorder witnessed (no complete sighting of that handle under the title, no saved brief or a different one, changed seat, model, proof limits or paths, one handle for two titles), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
@@ -545,17 +549,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · current (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2
-- O6 · current (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2
-- O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
-- O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
-- O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, authority-one-read
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, authority-one-read
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, authority-one-read
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, authority-one-read
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, authority-one-read
-- O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
+- O5 · current (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-final
+- O6 · current (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-final
+- O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-final
+- O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-final
+- O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-final
+- O10 · current (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final
+- O11 · current (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final
+- O12 · current (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final
+- O13 · current (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final
+- O14 · current (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final
+- O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-final
 
 ## Decisions
 
@@ -609,20 +613,20 @@ orchestrate the work
 
 ## Planning coverage
 
-- A1 · How a card with more than six options is laid out · research: check-final
-- A2 · How `find` ranks decisions that match · research: check-final
-- A3 · The names of new flags and fields beyond those the plan gives · settled: forms chose them at 09324bf and its handoff lists every flag and field: new --template and --from, submit --edit, --replace and --at, answer --choice and --supersedes-part, and the form fields
-- A4 · How the recorder's token is computed once entries are separate files · settled: record-files chose it at 2dc63f0: the token hashes the settings file and every record, never a notes file, and on a one-file ledger it is the same digest as before
+- A1 · How a card with more than six options is laid out · review needed
+- A2 · How `find` ranks decisions that match · review needed
+- A3 · The names of new flags and fields beyond those the plan gives · review needed
+- A4 · How the recorder's token is computed once entries are separate files · review needed
 - R1 · A card can hold more than four options, and the owner can answer any of them by letter. · decision: D75
-- R2 · For a card written after the upgrade, the recommendation cannot disagree with the options: it is a flag on one option with its reason inside, and no recommendation text is stored apart from the options. A card shown before the upgrade keeps the text the owner saw. · research: check-final
-- R3 · A decision is written only through a template the tool checks: choice, approval, action, direction or decided. A form with several faults is refused with every fault named, and nothing is saved. · decision: D87
-- R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · decision: D74
-- R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · settled: The approved plan fixes the command as answer ID --supersedes OLD, refusing wherever supersede refuses; the part-of-a-decision half is built with pull request 2
-- R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · research: check-final
-- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · research: check-final
-- R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · research: check-final
-- R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · decision: D78
-- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · research: check-final
-- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · research: check-final
-- R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · research: check-final
-- R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · research: trials-final
+- R2 · For a card written after the upgrade, the recommendation cannot disagree with the options: it is a flag on one option with its reason inside, and no recommendation text is stored apart from the options. A card shown before the upgrade keeps the text the owner saw. · review needed
+- R3 · A decision is written only through a template the tool checks: choice, approval, action, direction or decided. A form with several faults is refused with every fault named, and nothing is saved. · review needed
+- R4 · Each decision is one script-written JSON file holding its card, ruling, tags, dependencies and supersession links, and every skill still reads one ledger per repository. · review needed
+- R5 · A ruling and what it supersedes are recorded in one save, for a whole earlier decision or for a part of one named in a few words, and `trace` shows that history. · review needed
+- R6 · An answer in the owner's own words is recorded with their words unchanged and one sentence for what now holds. Briefs quote that sentence as settled only after it is recorded as shown to the owner, with a link to where. · review needed
+- R7 · The new lookups never print the whole ledger and never hide a match silently: `find`, `show`, `trace` and `for-task` each return at most 4,000 characters unless asked for more and say how many matches they left out. The skills stop telling agents to run `list` before every ask. · review needed
+- R8 · A worker's brief gives each ruling as its question and what holds, and a brief already sent is not reported stale because the line format changed. · review needed
+- R9 · A ledger changes format only through an explicit `migrate` command, which refuses while a card is claimed and leaves the printed text of every open card already shown byte-identical. · review needed
+- R10 · A document or an active criterion that cites a superseded decision is reported with its file or criterion, its line and the replacement. A citation of a partly superseded decision is listed with the part named and does not fail the check. · review needed
+- R11 · The lead cannot end a turn in which a ruling was recorded without giving that ruling a follow-up or a recorded reason that nothing follows. The recorder's existing `stop-check`, which the skill already requires before every stop, enforces it. · review needed
+- R12 · The work adds no reading load: the words in every SKILL.md and reference file of `decision-needed` and `orchestrating-work` total no more than 10% above the 53,813 they hold on main today. · review needed
+- R13 · Each pull request passes the repository's full verification, and agents following the changed orchestration skill do no worse on its trials than on main. · review needed
