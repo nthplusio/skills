@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build a037341a562480345900634f6e369f8de038b604870ddb1afcbea8621c7d02c0 -->
+<!-- orchestration-plan: decision-records-build 48e71991e192da15ea1a993cfdfd712570958c3931c5feb07271bdc80bdce8c1 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -89,8 +89,8 @@ orchestrate the work
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
-- check-pr2 (running): On pull request 2's merged branch, write, show, answer and migrate decisions as a lead and an owner would and try to break them: confirm run criteria 2, 3, 4, 6 and 9, every criterion of the tasks it covers, that `npm run verify` passes and that the trials show no drop against main.
-  - Depends on: record-files, forms, own-words, callers, trials-pr2, card-findings, exact-options, pr2-check-fixes, trials-pr2-head, pr2-shallow-upgrade, pr2-grader-v8
+- check-pr2 (failed): On pull request 2's merged branch, write, show, answer and migrate decisions as a lead and an owner would and try to break them: confirm run criteria 2, 3, 4, 6 and 9, every criterion of the tasks it covers, that `npm run verify` passes and that the trials show no drop against main.
+  - Depends on: record-files, forms, own-words, callers, trials-pr2, card-findings, exact-options, pr2-check-fixes, trials-pr2-head, pr2-shallow-upgrade, pr2-grader-v8, pr2-recheck-fixes
   - The handoff gives a verdict with the command run and what it printed for run criteria 2, 3, 4, 6 and 9 and for every criterion of record-files, forms, own-words and callers, on the commit named in the brief.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against 53,813.
   - The handoff names each case tried beyond the workers' own tests, including an interrupted migration, a hand-edited record and an older script copy reading a version 8 ledger, with what happened in each.
@@ -135,12 +135,12 @@ orchestrate the work
   - Verify: Run `python3 -B -m unittest discover -s skills/scoussens-skills/orchestrating-work/evals` and `npm run verify`. By hand in a scratch run built with the test helpers: record a ruling, run `stop-check`, record each kind of follow-up, run it again.
   - Commit: f3f06aa77e8daf7512f36ce74f368e3583428833
 - trials-final (pending): Run the orchestrating-work and decision-needed trials on pull request 4's merged branch and on main, and report each side's score per case so the lead can tell whether agents following the changed skills do worse.
-  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, authority-openings, pr2-grader-v8, authority-gate, recorder-on-v8, authority-live, authority-one-read
+  - Depends on: doc-check, ruling-follow-up, close-without-store, decided-delivery, claim-release, follow-up-holds, harness-neutral, reader-recorded, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, authority-openings, pr2-grader-v8, authority-gate, recorder-on-v8, authority-live, authority-one-read, pr2-recheck-fixes
   - The handoff gives, for each trial case of each skill run, the result on the pull request's commit and on origin/main, the model and effort that ran them, and where results.json is.
   - Every case that the pull request's side fails and origin/main passes was repeated three times, and the handoff says how many of the three failed.
   - Verify: Read results.json and the saved replies; rerun `python3 scripts/trial.py grade --out /tmp/trial`.
 - check-final (pending): On the head of pull request 4, which holds all four pull requests, use the ledger script and the recorder as a lead, a worker and an owner would across one small invented run, and try to break them: confirm all thirteen run criteria, every task criterion not already confirmed by an earlier check on unchanged code, that `npm run verify` passes, and that the trials show no drop against main.
-  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, reader-recorded, check-neutral, exact-options, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, authority-openings, pr2-grader-v8, authority-gate, recorder-on-v8, trials-pr2-head, authority-live, authority-one-read, brief-recommended, trials-pr1-sonnet
+  - Depends on: cards, brief-lines, trials-pr1, record-files, forms, own-words, callers, trials-pr2, lookups, brief-snapshot, trials-pr3, doc-check, ruling-follow-up, trials-final, close-without-store, decided-delivery, card-findings, claim-release, follow-up-holds, harness-neutral, reader-recorded, check-neutral, exact-options, restack-pr4, due-fixes, review-fixes, pr1-shallow-tests, check-authority, neutral-findings, pr2-check-fixes, pr2-shallow-upgrade, kickoff-authority, grant-by-letter, authority-fixes, reader-followups, intake-quick-reply, restack-pr4-records, authority-advisories, authority-openings, pr2-grader-v8, authority-gate, recorder-on-v8, trials-pr2-head, authority-live, authority-one-read, pr2-recheck-fixes, brief-recommended, trials-pr1-sonnet
   - The handoff gives a verdict with the command run and what it printed for each of the thirteen run criteria on the head commit of pull request 4, and names that commit.
   - The handoff reports the result of `npm run verify` on that commit, the trial results against main, and the word total of the two skills against the 59,194 that criterion 12 allows.
   - The handoff says, for each of the four pull requests, which checkboxes in docs/plans/decision-records.md hold and which do not.
@@ -430,6 +430,15 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with what it asserts about allowed and refused effects unchanged; the handoff lists each test whose assertion changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 20 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
+- pr2-recheck-fixes (running): Repair what the second independent check of pull request 2 found, so the tool never tells a reader to restore a ledger that drops later decisions and no layout saves a decision without a checked form.
+  - Depends on: pr2-check-fixes, pr2-shallow-upgrade, pr2-grader-v8
+  - After `migrate`, with `decisions.json` cut off, emptied, or holding an unknown field, the refusal does not present `decisions.json.bak` as the copy to restore; following the repair it prints ends with `check` passing and every decision and answer recorded after `migrate` still read. A test does this for each of the three kinds of damage and fails on the starting commit of this task; on a version 7 ledger the hint is as on the starting commit.
+  - On a version 7 ledger and on a version 8 ledger, `import` with flags and no form exits non-zero, names `new --template` and `import FILE`, and leaves the ledger byte-identical. On a version 7 ledger `import FILE` with `--ruling` and `--at`, and with `--withdrawn` and `--at`, saves the closed decision, a form with two faults is refused with both named, and `schemaVersion` stays 7. The tests fail on the starting commit of this task.
+  - No script, SKILL.md or reference under skills/ prints or documents `import --question`; the handoff gives the search and its empty result. tracking-projects prints the form command for a decision closed before the ledger held it on both layouts.
+  - `migrate --merge` exits non-zero and changes nothing while a card on either side is claimed, naming the card; when it renumbers a decision that was shown or claimed it prints the old and the new number and says to tell the owner. The tests fail on the starting commit of this task.
+  - By test id, every test that runs on the starting commit runs on the head and none is newly skipped or deleted; the handoff gives both totals, names each helper whose way of writing an import changed, and lists every test whose assertion changed and why.
+  - The five copies of decisions.py are identical, and `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results, the word counts of decision-needed, orchestrating-work and tracking-projects before and after with growth of at most 60 words in total, and names each skill whose SKILL.md or references changed.
+  - Verify: decision-needed's, orchestrating-work's and tracking-projects' unittest discovery on Python 3.12 and 3.11 with the session variables unset, then `npm run verify` on both and in a depth-1 clone on 3.12.
 
 ## Outcomes
 
@@ -437,17 +446,17 @@ orchestrate the work
 - O2 · current (planned) · R5 · One answer command records a ruling and the whole decision it supersedes · cards, check-pr1
 - O3 · current (planned) · R8 · A brief gives each ruling as its question and what holds, and briefs already sent stay current · brief-lines, check-pr1
 - O4 · current (planned) · R13 · Pull request 1 is open with full verification passing and trials no worse than main · trials-pr1, check-pr1
-- O5 · current (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2
-- O6 · current (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2
-- O7 · current (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2
-- O8 · current (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2
-- O9 · current (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2
-- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8
-- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8
-- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8
-- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8
-- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8
-- O15 · current (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final
+- O5 · upcoming (planned) · R2 · The recommendation is a flag on one option with its reason inside (pull request 2: option objects in schema 8) · forms, check-pr2 · waits on pr2-recheck-fixes
+- O6 · upcoming (planned) · R3, A3 · Every decision is written through one of five checked templates with `new` and `submit` (pull request 2) · forms, callers, check-pr2 · waits on pr2-recheck-fixes
+- O7 · upcoming (planned) · R4, A4 · Each decision is one script-written JSON file behind the same `load()`, with a token over the records (pull request 2) · record-files, check-pr2 · waits on pr2-recheck-fixes
+- O8 · upcoming (planned) · R6 · An answer in the owner's own words is kept verbatim with one `holds` sentence shown once (pull request 2) · own-words, check-pr2 · waits on pr2-recheck-fixes
+- O9 · upcoming (planned) · R9 · A ledger changes format only through an explicit `migrate`, rehearsed on the copy (pull request 2) · record-files, forms, check-pr2 · waits on pr2-recheck-fixes
+- O10 · upcoming (planned) · R7, A2 · Bounded lookups `find`, `show`, `trace` and `for-task`, with partial supersession traced (pull request 3) · lookups, brief-snapshot, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes
+- O11 · upcoming (planned) · R10 · `check --docs` reports citations of superseded decisions (pull request 4) · doc-check, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes
+- O12 · upcoming (planned) · R11 · `stop-check` holds the lead until a new ruling has a follow-up or a recorded 'nothing follows' (pull request 4) · ruling-follow-up, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes
+- O13 · upcoming (planned) · R12 · The two skills' reading load on the last pull request's head is within 10% of main · callers, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes
+- O14 · upcoming (planned) · R5 · A ruling supersedes a named part of an earlier decision in the same save, and `trace` shows that history (pull requests 2 and 3) · forms, lookups, check-final · waits on trials-final, kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes
+- O15 · upcoming (planned) · R13 · Pull requests 2, 3 and 4 are open with full verification passing and trials no worse than main · trials-pr2, trials-pr3, trials-final, check-pr2, check-final · waits on kickoff-authority, check-authority, authority-one-read, recorder-on-v8, pr2-recheck-fixes, trials-final
 
 ## Decisions
 
@@ -476,6 +485,7 @@ orchestrate the work
 - D96: standing · The recorder proves what a push brings at the push and takes a task's starting commit as the lead states it; a false start stays unchecked.
 - D97: standing · A second-level run's inherited permissions follow the run above at every push, open and merge, and the recorder takes a lead's handle as stated.
 - D98: standing · A second-level run keeps no copy of what it inherits: every command reads the run above each time, with its prohibitions and pauses, or inheritance is removed.
+- D99: standing · Import takes only a checked form on a version 7 ledger too; this replaces the version 7 half of D87.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
