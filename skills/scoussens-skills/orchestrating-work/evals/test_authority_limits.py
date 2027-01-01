@@ -1103,6 +1103,50 @@ class Opened(authority.Stack):
         self.workspace = first
         self.pushed(INTO, self.tip)
 
+    def head_moves(self, commit, by_lead=True):
+        """The head branch goes to this commit, by a push of the lead's or its worker's own."""
+        op = by_lead and self.effect("push", TOP, "--commit", commit)["operation"]["id"]
+        if op:
+            self.assertTrue(self.ok("effect", "--check", op, *self.write_args())["authorized"])
+        self.git("push", "-q", "-f", "origin", f"{commit}:refs/heads/{TOP}")
+        if op:
+            self.settle(op)
+
+    def test_every_head_it_had_counts_wherever_its_branch_points_now(self):
+        self.record()
+        heads = [self.tip]
+        for name in ("two", "three"):
+            self.git("checkout", "-q", TOP)
+            self.write(f"packages/a/{name}.py")
+            heads.append(self.commit(name))
+        self.integrate("a", "--commit", heads[1], "--ref", heads[1])
+        self.integrate("a", "--commit", heads[2], "--ref", TOP)
+
+        def lands(commit):
+            self.assertIn("is a merge", self.denied("push", INTO, "--commit", commit))
+        self.open()
+        self.head_moves(self.first)
+        lands(heads[0])
+        # One its worker pushed, which the lead's next push replaces, and one that only a refused push read.
+        self.head_moves(heads[1], by_lead=False)
+        self.head_moves(self.second)
+        lands(heads[1])
+        self.head_moves(heads[2], by_lead=False)
+        lands(heads[0])
+        self.head_moves(self.first, by_lead=False)
+        lands(heads[2])
+        self.head_moves(heads[0])
+        self.pushed(INTO, self.second)
+
+    def test_an_opening_with_no_head_on_record_takes_it_when_first_read(self):
+        self.record()
+        self.open()
+        data = self.lifecycle()
+        data.pop("heads", None)
+        (self.workspace / "lifecycle.json").write_text(json.dumps(data))
+        self.head_moves(self.first)
+        self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+
     def test_its_head_counts_however_the_opening_spells_it(self):
         self.record()
         for head in (TOP.upper(), f"origin/{TOP.upper()}", f"heads/{TOP}", f"{TOP}/", f"refs/heads/{TOP}"):

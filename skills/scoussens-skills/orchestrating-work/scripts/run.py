@@ -6060,6 +6060,9 @@ def cmd_effect(args):
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
             if needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
                 raise Refusal(recovery_hold(run, storage))
+            if action == "open-pr" and (top := top_of(run.meta["root"])):
+                known = stack.remotes(top)
+                stack.heads_now(run, data, top, stack.remote_of(target, known), stack.plain(target, known), known)
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,
                     "next": f"run effect --check {op['id']} right before you execute it, then settle it"}

@@ -436,21 +436,34 @@ def plain(target, known):
 
 
 def openings(run, data):
-    """Every pull request a run of this goal recorded as opened."""
-    found = list(data["operations"])
-    if hasattr(run, "goal"):
-        for workspace in persistence.runs_of(persistence.records_of(run.workspace), {run.goal["id"]})[0]:
-            if workspace.resolve() != run.workspace.resolve():
-                found += lifecycle.load(workspace)["operations"]
-    return [op for op in found if op["action"] == "open-pr" and op["status"] not in ("absent", "failed")]
+    """(every pull request with a base that a run of this goal recorded as opened, {head branch: commits} they kept)."""
+    records, kept = [data, *(lifecycle.load(path) for path in intake.goal_runs(run)[1:])], {}
+    for branch, commits in (pair for record in records for pair in record.get("heads", {}).items()):
+        kept.setdefault(branch, []).extend(commits)
+    return [op for record in records for op in record["operations"] if op["action"] == "open-pr" and op.get("base")
+            and op["status"] not in ("absent", "failed")], kept
+
+
+def heads_now(run, data, top, remote, name, known, *commits):
+    """{branch: commit} on the remote for the head branch of a pull request, named as plain does. Each is kept on this run's
+    record, with the commits a push to it was authorized for, so moving the branch hides none."""
+    found = {b: c for b, c in (heads(top, remote) or copies(top, remote))[0].items() if plain(b, known) == name}
+    kept = data.get("heads", {}).get(name, [])
+    if new := [c for c in dict.fromkeys((*found.values(), *commits)) if c and c not in kept]:
+        data.setdefault("heads", {})[name] = kept + new
+        lifecycle.save(run.workspace, data)
+    return found
 
 
 def opened(run, data, top, target, known, commit):
     """(how this push brings commits of an opened pull request to its base, its branch, its head), or None. What the base,
-    the owner's branches or the run's plan record hold is not the pull request's. The base is the lead's word. An opening
-    from before it was asked for names none, and one whose head branch is gone from the remote is closed."""
+    the owner's branches or the run's plan record hold is not the pull request's. Every head on record counts, wherever the
+    branch points now. The base is the lead's word. An opening from before it was asked for names none, and one whose head
+    branch is gone from the remote is closed."""
     remote, name = remote_of(target, known), bare(target, known)
-    found = [op for op in openings(run, data) if op.get("base") and plain(op["base"], known) == plain(target, known)]
+    ops, kept = openings(run, data)
+    found = {(remote_of(op["target"], known), plain(op["target"], known)) for op in ops
+             if plain(op["base"], known) == plain(target, known)}
     if not found or not top or not commit or recorder.commit_of(top, commit) != commit:
         return None
     refs, default = (heads(top, remote) or copies(top, remote))[:2]
@@ -458,17 +471,15 @@ def opened(run, data, top, target, known, commit):
         return None  # push_fault says why.
     held = known_here(top, [*guarded(run, refs, default, known), refs.get(name)])
     new = outside(top, commit, held)
-    for op in found:
-        at, head_branch = remote_of(op["target"], known), plain(op["target"], known)
-        there = refs if at == remote else (heads(top, at) or copies(top, at))[0]
-        source, head = next(((b, c) for b, c in there.items() if plain(b, known) == head_branch), (None, None))
-        if not head:
-            continue
-        adds = outside(top, head, held)
-        if adds is None:
-            return f"may bring commits of {source} to {target}, the base of its pull request; fetch {source} to see", source, head
-        if new is None or any(not plan_record_only(run, top, c) for c in set(adds) & set(new)):
-            return f"brings commits of {source} to {target}, the base of its pull request", source, head
+    for at, branch in sorted(found, key=str):
+        live = heads_now(run, data, top, at, branch, known)
+        for head in dict.fromkeys((*live.values(), *kept.get(branch, ()))) if live else ():
+            source, adds = next((b for b, c in live.items() if c == head), next(iter(live))), outside(top, head, held)
+            if adds is None:
+                return (f"may bring commits of {source} to {target}, the base of its pull request; fetch {source} at "
+                        f"{head[:12]} to see"), source, head
+            if new is None or any(not plan_record_only(run, top, c) for c in set(adds) & set(new)):
+                return f"brings commits of {source} to {target}, the base of its pull request", source, head
 
 
 def ci_fault(text, head):
@@ -607,4 +618,7 @@ def authorize(run, data, action, target, grants, merge, held):
             fault = f"this push {how}. That is a merge. Use --intend merge: {fault}"
         if fault:
             return False, fault, None
+    name = plain(target, known)
+    if allowed and action == "push" and top and any(plain(op["target"], known) == name for op in openings(run, data)[0]):
+        heads_now(run, data, top, remote_of(target, known), name, known, merge["commit"])
     return allowed, why, grant
