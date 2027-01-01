@@ -777,6 +777,7 @@
           ],
           "description": "the commit the latest handoff named after its branch, as in `fix-login at 3f2a9c1 (not pushed)`; null when it named none"
         },
+        "briefedWith": {"type": ["string", "null"], "description": "a digest of the run goal, starting ref and criteria block the task last answered to, which a task put back must still match to keep its result; null when the criteria could not be read"},
         "evidence": {
           "$ref": "#/$defs/evidence"
         }

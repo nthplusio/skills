@@ -253,6 +253,56 @@ class Amendments(Quality):
         self.assertEqual(out["amendment"], "A1")
         self.assertTrue(self.q_ok("status")["amended"])
 
+    KEPT = ("status", "resultStatus", "verification", "integration", "handoffPath")
+
+    def done(self, name, body=PASS):
+        (self.root / ".git" / "info" / "exclude").write_text("handoff.md\n")  # where finish() writes, in this checkout
+        self.dispatch(name, "--brief", self.brief_file(name))
+        self.finish(name, body)
+
+    def test_a_finished_task_put_back_runs_again_when_what_it_was_briefed_with_moved_while_away(self):
+        a, b = task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"])
+
+        def amend():
+            ruling = self.ask(ruling="Staging is enough.")
+            self.link_answer(ruling, criterion="R1")
+            self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
+            return {}
+
+        for moved, change in (("starting ref", lambda: {"baseBranch": "develop"}),
+                              ("goal", lambda: {"goal": "Ship something else"}), ("run criterion", amend)):
+            with self.subTest(moved):
+                self.setUp()
+                self.start(a, b)
+                self.q_ok("freeze")
+                self.done("a")
+                self.integrate("a")
+                self.assertTrue(all(self.row("a")[key] for key in self.KEPT), self.row("a"))
+                self.plan(b)
+                self.ok("sync", seen=False)
+                self.plan(a, b, **change())
+                self.ok("sync", seen=False)
+                self.assertEqual([self.row("a")[key] for key in self.KEPT], ["pending", None, None, None, None])
+                self.assertEqual(self.row("a")["startingRef"], "develop" if moved == "starting ref" else "main")
+
+    def test_another_tasks_amended_criterion_reruns_only_the_final_check_put_back(self):
+        a, b = task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"])
+        final = task("final", "verifier", acceptance=["all hold"], dependsOn=["a"])
+        self.start(a, b, final)
+        self.q_ok("freeze")
+        self.done("a")
+        self.integrate("a")
+        self.done("final", "## Verification\nunit-test-verified\n")
+        finished = {key: self.row("a")[key] for key in self.KEPT}
+        self.assertEqual(self.row("final")["status"], "handed-off")
+        self.plan(b)
+        self.ok("sync", seen=False)
+        self.q_ok("amend", "--decision", self.decided(), "--criterion", "b.1", "--text", "b holds twice")
+        self.plan(a, b, final)
+        self.ok("sync", seen=False)
+        self.assertEqual({key: self.row("a")[key] for key in self.KEPT}, finished)
+        self.assertEqual((self.row("final")["status"], self.row("final")["handoffPath"]), ("pending", None))
+
     def test_a_standing_decision_changes_a_task_criterion_until_vetoed(self):
         self.start(task("a", acceptance=["a holds"]))
         self.q_ok("freeze")
