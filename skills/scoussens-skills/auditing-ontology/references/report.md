@@ -38,7 +38,7 @@ One JSON file in a scratch directory outside the repository. The example is inve
 ```
 
 - `areas` lists all eight, once each. An area has the status `finding` exactly when a finding names it in `area` or `also`. Use `also` when one fix covers more than one area.
-- `evidence` needs at least one file and line. `identity` and `vocabulary` need two different places, because the finding is a disagreement. `quote` is text from that one line at the commit, copied exactly, and long enough to recognize: eight characters, or the whole line when it is shorter. In a private file, cite the nearest heading or key that gives nothing away, and copy nothing else from it. Use `searched` with `result` to show that something is absent, and give a command that the reader can run again.
+- `evidence` needs at least one file and line. `identity` and `vocabulary`, in `area` or `also`, need two different places, because the finding is a disagreement. Write `file` from the repository root, without `./` or `..`. `quote` is text from that one line at the commit, copied exactly, and long enough to recognize: eight characters, or the whole line when it is shorter. In a private file, cite the nearest heading or key that gives nothing away, and copy nothing else from it. Use `searched` with `result` to show that something is absent, and give a command that the reader can run again.
 - `checked` says what could have made the finding wrong and what you saw.
 - `after` lists the findings to fix first.
 - `findings` holds five at most, all of medium or high value. The rest belong in the report's list of things left alone.

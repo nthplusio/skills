@@ -96,6 +96,18 @@ class RecordCase(unittest.TestCase):
     def test_a_disagreement_needs_both_sides(self):
         self.assertProblem(self.record(finding(evidence=finding()["evidence"][:1])), "needs 2 valid")
 
+    def test_a_disagreement_named_in_also_needs_both_sides(self):
+        one_place = finding()["evidence"][:1]
+        for name in ("identity", "vocabulary"):
+            self.assertProblem(self.record(finding(area="enrichment", also=[name], evidence=one_place)), "needs 2 valid")
+        self.assertEqual(self.problems(self.record(finding(area="enrichment", also=["identity"]))), [])
+
+    def test_one_place_under_two_spellings_is_refused(self):
+        for spelling in ("./orders.py", "x/../orders.py", ".//orders.py"):
+            bad = finding()
+            bad["evidence"][1] = {**bad["evidence"][0], "file": spelling}
+            self.assertProblem(self.record(bad), "write the path as `orders.py`")
+
     def test_an_absence_still_needs_one_place(self):
         search = [{"searched": "rg release", "result": "no matches"}]
         self.assertProblem(self.record(finding(area="change-links", evidence=search)), "needs 1 valid")

@@ -10,6 +10,7 @@ findings in rank order and exits 0. Otherwise it names each problem and exits 1.
 import argparse
 import json
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -43,6 +44,8 @@ def check_citation(root, commit, item, cache):
         return "needs `file`, `line` (1 or more) and `quote`"
     if "\n" in quote.strip():
         return f"{path}:{line}: quote one line, not several"
+    if path != posixpath.normpath(path):  # Git reads both spellings, so one place could count twice
+        return f"{path}: write the path as `{posixpath.normpath(path)}`, from the repository root"
     if path not in cache:
         cache[path] = git(root, "show", f"{commit}:{path}")
     if cache[path] is None:
@@ -89,7 +92,7 @@ def check_finding(finding, known, root, commit, cache):
             problems.append(fault)
         else:
             places.add((item["file"], item["line"]))
-    need = 2 if finding.get("area") in TWO_SIDED else 1
+    need = 2 if any(name in TWO_SIDED for name in names(finding)) else 1
     if len(places) < need:
         problems.append(f"needs {need} valid file and line citation(s), has {len(places)}")
     return problems

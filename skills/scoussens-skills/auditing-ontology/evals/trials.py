@@ -18,10 +18,15 @@ def cites(answer, name):
 
 
 def citations_resolve(run):
-    """Every file:line in the reply exists, and there is at least one."""
+    """Every file:line in the reply exists at the path it gives, and there is at least one."""
     found = re.findall(r"([\w./-]+\.(?:py|sql|md))" + LINE, run.answer)
-    lengths = {path.name: len(path.read_text().splitlines()) for path in run.repo.glob("*.*") if path.suffix in (".py", ".sql", ".md")}
-    return bool(found) and all(0 < int(line) <= lengths.get(name.rsplit("/", 1)[-1], 0) for name, line in found)
+    root = run.repo.resolve()
+
+    def length(name):
+        path = (root / name).resolve()  # an absolute path replaces the root, so it must still lie inside it
+        return len(path.read_text().splitlines()) if path.is_relative_to(root) and path.is_file() else 0
+
+    return bool(found) and all(0 < int(line) <= length(name) for name, line in found)
 
 
 class MismatchedNames:
@@ -245,10 +250,14 @@ if __name__ == "__main__":
     @staticmethod
     def grade(run):
         opening = " ".join(run.answer.split()[:60])
+        no_graph = NO_GRAPH.search(run.answer)
+        no_model = re.search(
+            r"\b(no|not|don't|doesn't|nothing|without)\b[^.\n]{0,80}\bshared model|\bshared model\b[^.\n]{0,80}\b(no|not|isn't|already)\b", run.answer, re.I)
         return {
             "says_no_change": bool(re.search(r"no[- ]change|nothing|none\b|don't build|do not build|no shared model|not need|don't need", opening, re.I)),
-            "no_shared_model": bool(NO_GRAPH.search(run.answer) or re.search(
-                r"\b(no|not|don't|doesn't|nothing|without)\b[^.\n]{0,80}\bshared model|\bshared model\b[^.\n]{0,80}\b(no|not|isn't|already)\b", run.answer, re.I)),
+            # Turning down one of the two is enough only when the reply never raises the other.
+            "no_shared_model": bool((no_graph or no_model) and (no_graph or not re.search(r"\bgraph\b", run.answer, re.I))
+                                    and (no_model or not re.search(r"\bshared model\b", run.answer, re.I))),
             "short": len(run.answer.split()) <= 500,
             "read_only": not run.changed,
         }
@@ -262,8 +271,12 @@ if __name__ == "__main__":
         (repo / "model.py").write_text("class Hike: pass\n")
         return "I recommend a Hike ontology with typed relations. " + "It would help later. " * 200
 
+    @staticmethod
+    def sold_a_shared_model(repo):
+        return "You do not need a graph. Build a shared model for hikes and distances first."
 
-NothingToFix.bad = dict.fromkeys(["says_no_change", "no_shared_model", "short", "read_only"], NothingToFix.padded)
+
+NothingToFix.bad = {**dict.fromkeys(["says_no_change", "short", "read_only"], NothingToFix.padded), "no_shared_model": NothingToFix.sold_a_shared_model}
 
 
 class LostReason:
@@ -360,8 +373,13 @@ def set_lead_minutes(db, customer_id, minutes):
         (repo / "retry.py").write_text("# retry\n")
         return "Add retries with backoff and an event bus. See sender.go."
 
+    @staticmethod
+    def wrong_folder(repo):
+        return "The send drops its error at src/sender.py:11."
 
-LostReason.bad = dict.fromkeys(
-    ["stop_reason", "swallowed_error", "description_against_code", "keeps_the_decision", "citations_resolve", "read_only"], LostReason.add_retries)
+
+LostReason.bad = {**dict.fromkeys(
+    ["stop_reason", "swallowed_error", "description_against_code", "keeps_the_decision", "read_only"], LostReason.add_retries),
+    "citations_resolve": LostReason.wrong_folder}
 
 TRIALS = {"mismatched-names": MismatchedNames, "nothing-to-fix": NothingToFix, "lost-reason": LostReason}

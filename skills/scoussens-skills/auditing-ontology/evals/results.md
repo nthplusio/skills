@@ -22,7 +22,7 @@ Case 2, `graph-earned`, ran once with the first draft and no comparison. The rep
 
 ## Real repositories
 
-The first draft also audited two private codebases, read only. Both reports recommended ordinary fixes and no graph, and the author checked their leading findings against the source. The generic wording then audited one more private repository, read only. That run led to the rules on agent instructions, links between documents and private files. The wording with those rules has not been run on a real repository.
+The first draft also audited two private codebases, read only. Both reports recommended ordinary fixes and no graph, and the author checked their leading findings against the source. The generic wording then audited one more private repository, read only. That run led to the rules on agent instructions, links between documents and private files. The wording with those rules then audited the same repository once, beside one agent without the skill, and a third agent checked both reports without knowing which was which. All five findings with the skill held up. Without it, six of eight held up, and one first step would have done harm. That is one run a side, on one model.
 
 ## Not tested
 
