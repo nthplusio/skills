@@ -1063,6 +1063,31 @@ class Opened(authority.Stack):
         self.rule("mine", "push", INTO)
         self.assertTrue(self.effect("push", INTO, "--commit", self.tip)["operation"]["grant"])
 
+    def test_a_push_of_any_commit_it_would_add_takes_what_a_merge_takes(self):
+        self.git("checkout", "-q", TOP)
+        self.write("packages/a/two.py")
+        newest = self.commit("two")
+        self.git("push", "-q", "origin", TOP)
+        self.integrate("a", "--commit", newest, "--ref", TOP)
+        self.open()
+        for commit in (self.tip, newest):
+            self.assertIn("is a merge", self.denied("push", INTO, "--commit", commit))
+        # What the default branch and the plan record hold is not the pull request's.
+        self.git("checkout", "-q", "main")
+        self.write("docs/plans/demo.md", "the plan\n")
+        plan = self.commit("docs: plan", "docs/plans/demo.md")
+        self.git("checkout", "-q", TOP)
+        self.git("merge", "-q", "--no-ff", "-m", "with the plan", plan)
+        self.git("push", "-q", "origin", TOP)
+        self.pushed(INTO, plan)
+        # A head this checkout has not fetched could hold anything.
+        self.git("checkout", "-q", "main")
+        self.git("push", "-q", "origin", "main")
+        self.git("clone", "-q", self.remote, self.remote + "/clone")
+        for command in (("checkout", "-q", TOP), ("commit", "-q", "--allow-empty", "-m", "elsewhere"), ("push", "-q")):
+            self.git("-C", self.remote + "/clone", *command)
+        self.assertIn(f"fetch {TOP}", self.denied("push", INTO, "--commit", self.tip))
+
     def test_an_opening_after_the_intent_stops_the_push_at_its_check(self):
         self.record()
         op = self.effect("push", INTO, "--commit", self.tip)["operation"]["id"]

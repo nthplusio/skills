@@ -431,19 +431,28 @@ def moves(run, top, target, known, commit):
 
 
 def opened(run, data, top, target, known, commit):
-    """(how this push brings the head of a pull request the run recorded as opened to its base, its branch, its head), or
-    None. The base is the lead's word. An opening from before it was asked for names none."""
+    """(how this push brings commits of an opened pull request to its base, its branch, its head), or None. What the base,
+    the owner's branches or the run's plan record hold is not the pull request's. The base is the lead's word. An opening
+    from before it was asked for names none, and one whose head branch is gone from the remote is closed."""
     remote, name = remote_of(target, known), bare(target, known)
     found = [op for op in data["operations"] if op["action"] == "open-pr" and op["status"] not in ("absent", "failed")
              and bare(op.get("base"), known).casefold() == name.casefold()]
-    if not found or not top:
+    if not found or not top or not commit or recorder.commit_of(top, commit) != commit:
         return None
     refs, default = (heads(top, remote) or copies(top, remote))[:2]
-    for op in found if not reserved(run, name, known, default) else ():
+    if reserved(run, name, known, default) or name in refs and not recorder.commit_of(top, refs[name]):
+        return None  # push_fault says why.
+    held = known_here(top, [*guarded(run, refs, default, known), refs.get(name)])
+    new = outside(top, commit, held)
+    for op in found:
         at, source = remote_of(op["target"], known), bare(op["target"], known)
-        head = (refs if at == remote else (heads(top, at) or copies(top, at))[0]).get(source)
-        if inside(top, head, commit) and not inside(top, head, refs.get(name)):
-            return f"brings {source} to {target}, the base of its pull request", source, head
+        if not (head := (refs if at == remote else (heads(top, at) or copies(top, at))[0]).get(source)):
+            continue
+        adds = outside(top, head, held)
+        if adds is None:
+            return f"may bring commits of {source} to {target}, the base of its pull request; fetch {source} to see", source, head
+        if new is None or any(not plan_record_only(run, top, c) for c in set(adds) & set(new)):
+            return f"brings commits of {source} to {target}, the base of its pull request", source, head
 
 
 def ci_fault(text, head):
@@ -579,7 +588,7 @@ def authorize(run, data, action, target, grants, merge, held):
                 fault = merge_fault(run, data, top, target, known, {"source": source, "commit": head})
             elif not held.authority.get("mergeStack"):
                 fault = f"authority.mergeStack is not true, and {fault}"
-            fault = f"this push {how}, which is a merge. Use --intend merge: {fault}"
+            fault = f"this push {how}. That is a merge. Use --intend merge: {fault}"
         if fault:
             return False, fault, None
     return allowed, why, grant
