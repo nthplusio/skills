@@ -792,8 +792,9 @@ def control_time(event):
     return moment((event.get("observation") or event)["at"])
 
 
-def pauses(run):
-    """Replay the owner's order, keeping record order only for equal timestamps."""
+def pauses(run, live=True):
+    """Replay the owner's order, keeping record order only for equal timestamps. Without live, a release counts as the
+    run recorded it: a lead below cannot read the owner's messages to the lead above."""
     held = {}
     host = None
     controls = (e for e in run.goal.get("directives", []) if e["kind"] in ("pause", "resume"))
@@ -804,6 +805,9 @@ def pauses(run):
         elif held.get(scope, {}).get("source") == event["pauseRef"]:
             held[scope] = {**held[scope], "disputedRelease": event["source"]}
             if not (old := event.get("observation")):
+                continue
+            if not live:
+                held.pop(scope)
                 continue
             try:
                 host = host or adapter(run)

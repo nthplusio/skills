@@ -6,11 +6,13 @@ answers cannot reach, every spelling a prohibition may use, and the proof a merg
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 import directives
 import intake
 import kickoff
 import lifecycle
+import persistence
 import quality
 import repo_plan
 import run as recorder
@@ -25,22 +27,21 @@ UNREAD = ("the remote does not say which branch is its default; check that it ca
 ON_A_CARD = ("Put the S4 options that kickoff.py questions prints on a decision card word for word, record the owner's answer "
              "with reply-card or link-ruling --purpose design, then sync; or record a typed line with grant")
 ASK_AGAIN = f"plan.json allows more than the owner's kickoff answer, which an edit cannot widen. {ON_A_CARD}"
+TIE = "Run sync --parent-run <workspace of the run above> once that run shows a task dispatched to this lead"
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
-def answers(run, live=True, lapsed=()):
-    """What the owner's answer to S4 allows, as {flag: true}: the newest one linked from a decision card, else the one init
-    recorded. None in a run from before kickoff answers counted. A newest answer that cannot be verified allows nothing.
-    Without live, the answer counts as the run recorded it: a lead below cannot read the owner's messages again.
-    What init took from a run above does not count for the flags in lapsed; a linked answer does."""
+def card_answer(run, live):
+    """What the owner's newest answer to S4 on a linked decision card allows, as {flag: true}, or None when none is linked.
+    One that cannot be verified allows nothing. Without live, it counts as the run recorded it: a lead below cannot read
+    the owner's messages again."""
     texts, linked = dict(kickoff.PUBLISH), []
     for key in getattr(run, "goal", {}).get("rulings", {}):
         entry = quality.entry(run.ledger, key)
         if entry and any(intake.option_text(option) in texts for option in entry["options"]):
             linked.append((intake.moment(run.goal["rulings"][key]["observation"]["at"]), key))
     if not linked:
-        first = run.meta.get("kickoffAuthority")
-        return first and {flag: allowed for flag, allowed in first.items() if flag not in lapsed}
+        return None
     try:
         newest = max(linked)[1]
         link = run.goal["rulings"][newest]
@@ -52,84 +53,143 @@ def answers(run, live=True, lapsed=()):
         return {}
 
 
+class Held(NamedTuple):
+    """What a run may do now."""
+    authority: dict  # the plan's, with each flag of FLAGS as it holds now
+    counted: bool = True  # False in a run from before kickoff answers counted, whose lead needs a grant for each
+    lost: dict = None  # {flag: why the run above does not hand it down}, None where the owner's answer to this run decides
+    stop: str = None  # why nothing is pushed, opened or merged, even on a grant
+    above: object = None  # the run above, as its record stands
+
+
+def now(run, live=True):
+    """The one answer to what a run may do now, which every reader takes: what the plan asks for, within the owner's newest
+    answer on a card, else what the run above may do now, else, in a run the owner started, what init recorded."""
+    asked, lost, above = run.meta["authority"], None, None
+    stop = ("the owner cancelled this goal, so nothing is pushed, opened or merged for it"
+            if getattr(run, "goal", {}).get("status") == "cancelled" else None)
+    allowed = card_answer(run, live)
+    if not stop and second_level(run):
+        handed, why, stop, above = handed_down(run)
+        if allowed is None:
+            allowed, lost = handed, why
+    elif allowed is None:
+        allowed = run.meta.get("kickoffAuthority")
+    counted = allowed is not None
+    if not counted:  # The other two still tell workers what they may do.
+        allowed = {**(asked or {}), "mergeStack": False}
+    off = {flag: False for action, flag in FLAGS.items() if (asked or {}).get(flag) and (
+        stop or not allowed.get(flag) or prohibited(told(run), reach(action, ""), ()))}
+    return Held(asked and {**asked, **off}, counted, lost, stop, above)
+
+
+def second_level(run):
+    """Whether a run above gave this lead its goal. A later run of that goal is at depth 1, so the goal's first run tells."""
+    if run.meta["depth"] > 1 or run.meta.get("above"):
+        return True
+    goal = getattr(run, "goal", {})
+    return len(goal.get("members", ())) > 1 and first_run(persistence.records_of(run.workspace), goal).get("depth", 2) > 1
+
+
+def first_run(records, goal):
+    """What the run that began this goal recorded of itself, {} when it cannot be read. The goal's ID holds its name."""
+    name = goal["id"].removeprefix("imported-") if goal.get("imported") else goal["id"][:-len("-20260101T000000")]
+    try:
+        return recorder.read_json(Path(records) / name / "state.json", "state.json")["run"]
+    except (recorder.Refusal, KeyError, TypeError):
+        return {}
+
+
 def read_above(workspace):
     """(the run in this workspace, why it cannot be read), one of them None."""
     try:
-        return recorder.Run(workspace), None
-    except (recorder.Refusal, Refusal, OSError, ValueError, KeyError, TypeError) as err:
+        above = recorder.Run(workspace)
+        lifecycle.load(above.workspace)
+        return above, None
+    except (recorder.Refusal, Refusal, lifecycle.LifecycleError, OSError, ValueError, KeyError, TypeError) as err:
         return None, f"cannot be read: {err}"
+
+
+def tie(workspace, handle):
+    """(all that a run led by handle records of the run above, why nothing): where it is and which tasks it dispatched to
+    handle, never what it may do."""
+    if not workspace:
+        return {}, None
+    above, fault = read_above(workspace)
+    if fault:
+        return {}, f"The record of --parent-run {workspace} {fault}"
+    return {"above": str(Path(workspace).resolve()), "aboveTasks": slices(above, handle)}, None
+
+
+def tie_again(run, workspace):
+    """Tie a second-level run that has no task above on record. A recorded tie stays, so no cancel is left behind."""
+    if not second_level(run) or run.meta.get("aboveTasks"):
+        raise Refusal(f"this run is tied to {run.meta['above']}; a tie to a task is not changed" if run.meta.get("above") else
+                      "--parent-run names the run above a second-level lead's, and this run is not one")
+    link, fault = tie(workspace, run.meta["writer"])
+    if fault or not link["aboveTasks"]:
+        raise Refusal(fault or f"the run above, {workspace}, shows no task dispatched to {run.meta['writer']}")
+    higher = link["above"]
+    while higher:
+        if Path(higher) == run.workspace.resolve():
+            raise Refusal(f"{workspace} is itself below this run")
+        higher = recorder.read_json(Path(higher) / "state.json", "state.json")["run"].get("above")
+    run.meta.update(link)
 
 
 def slices(above, handle, names=None):
     """The tasks, of those named, that the run above now shows as dispatched to this handle."""
     return [name for name, row in above.rows.items() if row["agentId"] == handle and row["handleTerm"] != "lead"
-            and (names is None or name in names)]
+            and handle != above.meta["writer"] and (names is None or name in names)]
 
 
-def holds(above, lapsed):
-    """The permissions a run above has on record now. Its grants are not handed down, so an older run holds none."""
-    allowed = answers(above, False, lapsed) or {}
-    return {flag: True for flag in FLAGS.values() if allowed.get(flag) and above.meta["authority"].get(flag)}
-
-
-def handed_down(workspace, handle):
-    """(what a second-level run led by handle may hold, why no more, what init records of the run above)."""
-    if not workspace:
-        return {}, "Name the run above with --parent-run", {}
-    above, fault = read_above(workspace)
-    if fault:
-        return {}, f"The record of --parent-run {workspace} {fault}", {}
-    tasks = slices(above, handle)
-    link = {"above": str(Path(workspace).resolve()), "aboveTasks": tasks}
-    if not tasks:
-        return {}, f"The record of --parent-run {workspace} shows no task dispatched to {handle}", link
-    stop, lapsed = standing(above)
-    if stop:
-        return {}, f"The owner cancelled the goal of --parent-run {workspace}", link
-    return holds(above, lapsed), f"The run above, {workspace}, holds no more", link
-
-
-def standing(run):
-    """(why the owner's cancel of this goal, or of the goal of a run above, stops every push, pull request and merge, or None;
-    {flag: why what this run took from the run above no longer counts}). A run above that can no longer be read may be
-    cancelled, so it stops them too."""
-    if getattr(run, "goal", {}).get("status") == "cancelled":
-        return "the owner cancelled this goal, so nothing is pushed, opened or merged for it", {}
+def handed_down(run):
+    """(what the run above lets this one do now, {flag: why not}, why nothing at all may be done, the run above). A run above
+    that can no longer be read may be cancelled, so it stops everything too. Its grants are not handed down."""
     if not (workspace := run.meta.get("above")):
-        return None, {}
+        return {}, dict.fromkeys(FLAGS.values(), f"this run names no run above it, so it holds nothing from one. {TIE}"), None, None
     above, fault = read_above(workspace)
     if fault:
-        return f"the record of the run above, {workspace}, {fault}. Restore it first, since its goal may be cancelled", {}
-    stop, lapsed = standing(above)
-    if stop:
-        return f"the owner cancelled the goal of the run above, {workspace}, so nothing is pushed, opened or merged below it", {}
-    mine = slices(above, run.meta["writer"], run.meta.get("aboveTasks"))
-    held = holds(above, lapsed) if mine else {}
-    why = "no longer holds {}" if mine else f"no longer shows this run's task as dispatched to its lead, {run.meta['writer']}"
-    return None, {f: f"the run above, {workspace}, {why.replace('{}', f)}" for f in FLAGS.values() if f not in held}
+        return {}, {}, (f"the record of the run above, {workspace}, {fault}. Restore it first, since its goal may be "
+                        "cancelled"), None
+    held, lead = now(above, live=False), run.meta["writer"]
+    if held.stop:
+        return {}, {}, (f"the owner cancelled the goal of the run above, {workspace}, so nothing is pushed, opened or merged "
+                        "below it"), above
+    paused, handed = intake.pauses(above, live=False) if hasattr(above, "goal") else {}, {}
+    if getattr(above, "goal", {}).get("status", "open") != "open":
+        why = "has a goal that is no longer open"
+    elif "goal" in paused or above.workspace.name in paused:
+        why = "is paused by the owner"
+    elif not run.meta.get("aboveTasks"):
+        why = f"shows no task dispatched to {lead}. {TIE}"
+    elif not slices(above, lead, run.meta["aboveTasks"]):
+        why = f"no longer shows this run's task as dispatched to its lead, {lead}"
+    else:
+        why = "no longer holds {}"
+        handed = {flag: True for flag in FLAGS.values() if held.counted and (held.authority or {}).get(flag)}
+    return handed, {f: f"the run above, {workspace}, {why.replace('{}', f)}" for f in FLAGS.values() if f not in handed}, None, above
 
 
-def within(run, wanted, lapsed=()):
-    """(the plan's authority without what the owner's answers do not allow, the flags left out). In a run from before they
-    counted, the other two still tell workers what they may do; the lead needs a grant for each."""
-    allowed = answers(run, lapsed=lapsed)
-    if allowed is None:
-        allowed = {**wanted, "mergeStack": False}
-    wider = [flag for flag in FLAGS.values() if wanted.get(flag) and not allowed.get(flag)]
-    return {**wanted, **dict.fromkeys(wider, False)}, wider
+def left_out(run, held):
+    """What the plan asks for and the run does not hold, with why, or None."""
+    wider = [flag for flag in FLAGS.values() if (run.meta["authority"] or {}).get(flag) and not held.authority[flag]]
+    why = [held.stop] if held.stop else dict.fromkeys((held.lost or {}).get(flag, ASK_AGAIN) for flag in wider)
+    return f"authority: {', '.join(wider)} not taken. {'; '.join(why)}".replace(" no longer holds ", " does not hold ") if wider else None
 
 
-def left_out(wider):
-    return f"authority: {', '.join(wider)} not taken. {ASK_AGAIN}"
-
-
-def goal_answers(runs):
-    """What the runs of a goal recorded of the owner's kickoff answers, or None when none did. Each later run holds at most
-    what the first did, so together they are the first's."""
-    found = [recorder.read_json(ws / "state.json", "state.json")["run"].get("kickoffAuthority") for ws in runs
+def goal_record(records, gid):
+    """(what the runs of a goal recorded of the owner's kickoff answers, or None when none did; the tie a later run carries).
+    Each later run holds at most what the first did, so together they are the first's. A goal from a run above has none."""
+    goal = persistence.read_record(persistence.goal_path(records, gid))[0]
+    found = [recorder.read_json(ws / "state.json", "state.json")["run"] for ws in persistence.runs_of(records, {gid})[0]
              if (ws / "state.json").exists()]
-    found = [answer for answer in found if answer is not None]
-    return {flag: True for answer in found for flag, allowed in answer.items() if allowed} if found else None
+    if goal and first_run(records, goal).get("depth", 2) > 1:
+        tied = max((meta for meta in found if "above" in meta), default={},
+                   key=lambda meta: (bool(meta.get("aboveTasks")), meta["startedAt"]))
+        return {}, {key: tied[key] for key in ("above", "aboveTasks") if key in tied}
+    found = [meta["kickoffAuthority"] for meta in found if "kickoffAuthority" in meta]
+    return {flag: True for answer in found for flag, allowed in answer.items() if allowed} if found else None, {}
 
 
 def remotes(top):
@@ -157,6 +217,35 @@ def hits(grant, action, target, known):
     named |= {rest for name in named if (rest := name.partition("/")[2]) and not rest.startswith("*")}
     return lifecycle.covers(grant["action"], action) and any(
         lifecycle.covers(pattern.casefold(), name.casefold()) for pattern in named for name in (target, bare(target, known)))
+
+
+def reach(action, target, source=None):
+    """The effects a prohibition may name to stop this one. A merge into a branch pushes to it."""
+    return [(action, target), *([("merge", source or target), ("push", target)] if action == "merge" else [])]
+
+
+def prohibited(grants, effects, known):
+    """(why, grant ID) of the first live prohibition on one of these effects, or None. An empty target meets only one that
+    covers every branch."""
+    for effect, branch in effects:
+        for grant in grants:
+            if grant["effect"] == "deny" and hits(grant, effect, branch, known):
+                _, why, ident = lifecycle.authorize(None, effect, grant["target"], [grant])
+                if ident:
+                    return why, ident
+
+
+def told(run):
+    """A run's grants and prohibitions as recorded, for a reader that cannot see the owner's messages: a release counts
+    only when the run verified it."""
+    return [{**g, "revoked": (g["revoked"] or {}).get("observation") and g["revoked"]} if g["effect"] == "deny" else g
+            for g in lifecycle.load(run.workspace)["grants"]]
+
+
+def spelled(grants, action, target, known):
+    """The grants, with a revoked one naming the target in the spelling used now."""
+    return [{**g, "target": target} if g["effect"] == "allow" and g["revoked"] and hits(g, action, target, known) else g
+            for g in grants]
 
 
 def heads(top, remote, *tags):
@@ -396,34 +485,31 @@ def merge_fault(run, data, top, target, known, merge):
     return None
 
 
-def authorize(run, data, action, target, grants, merge, lapsed):
-    """lifecycle.authorize for the lead's own effects, with the kickoff answers. lapsed is what standing found.
-    (allowed, why, grant ID)."""
-    if action not in FLAGS or answers(run) is None:
+def authorize(run, data, action, target, grants, merge, held):
+    """lifecycle.authorize for the lead's own effects, within held, which now returned. (allowed, why, grant ID)."""
+    if action not in FLAGS or not held.counted:
         allowed, why, grant = lifecycle.authorize(None, action, target, grants)
         if action in FLAGS and not allowed and not grant:
             why += f". This run began before kickoff answers counted. {ON_A_CARD}"
         return allowed, why, grant
-    top = recorder.top_of(run.meta["root"])
-    known = remotes(top)
-    reach = [(action, target)]
-    if action == "merge":  # A merge into a branch pushes to it.
-        reach += [("merge", merge["source"] or target), ("push", target)]
-    for effect, branch in reach:
-        for grant in grants:
-            if grant["effect"] == "deny" and hits(grant, effect, branch, known):
-                allowed, why, ident = lifecycle.authorize(None, effect, grant["target"], [grant])
-                if ident:
-                    return allowed, why, ident
-    grants = [{**g, "target": target} if g["effect"] == "allow" and g["revoked"] and hits(g, action, target, known) else g
-              for g in grants]
-    settled, _ = within(run, run.meta["authority"], lapsed)
-    allowed, why, grant = lifecycle.authorize(None, action, target, grants, legacy=settled)
-    if not allowed and not grant and not settled.get(FLAGS[action]):
-        if FLAGS[action] in lapsed and within(run, run.meta["authority"])[0].get(FLAGS[action]):
-            why = f"{lapsed[FLAGS[action]]}, and {why}. {ON_A_CARD}"
-        elif run.plan["authority"].get(FLAGS[action]):
-            why += f". {ASK_AGAIN}"
+    top, flag = recorder.top_of(run.meta["root"]), FLAGS[action]
+    known, effects = remotes(top), reach(action, target, merge["source"])
+    if found := prohibited(grants, effects, known):
+        return False, *found
+    allowed, why, grant = lifecycle.authorize(None, action, target, spelled(grants, action, target, known), legacy=held.authority)
+    above = held.above
+    while above:  # The owner's word on this branch to any run above holds here too.
+        there = told(above)
+        if found := prohibited(there, effects, known):
+            return False, f"in the run above, {above.workspace}, {found[0]}", None
+        if allowed and not grant and held.lost is not None:
+            kept, taken, _ = lifecycle.authorize(None, action, target, spelled(there, action, target, known), legacy={flag: True})
+            if not kept:
+                return False, f"in the run above, {above.workspace}, {taken}. {ON_A_CARD}", None
+        above = now(above, live=False).above
+    if not allowed and not grant and not held.authority.get(flag):
+        if run.plan["authority"].get(flag):
+            why = f"{held.lost[flag]}, and {why}. {ON_A_CARD}" if flag in (held.lost or {}) else f"{why}. {ASK_AGAIN}"
         elif action == "merge":
             why = f"plan.json authority.mergeStack is not true, and {why}"
     if allowed and not grant:

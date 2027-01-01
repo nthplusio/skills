@@ -1439,7 +1439,7 @@ def cmd_brief(args):
             quoted, marks = ("", {}) if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, args.task)
             if marks:
                 brief["snapshot"] = marks
-            text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
+            text = brief_text(record, run.plan, run.ledger, {**run.meta, "authority": run.may()}, run.rows, args.task,
                               args.report, save_to, candidate,
                               (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
                               verifying(run, args.task) if row["type"] == "verifier" else None, quoted)

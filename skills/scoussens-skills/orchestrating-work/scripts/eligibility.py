@@ -501,7 +501,7 @@ class View:
             "here": here, "pool": pool,
             "environmentFacts": next((o for o in reversed(run.starts.observations) if o.get("environments")), {}),
             "profile": lifecycle.model_profile(run.settings), "writer": run.meta["writer"],
-            "claims": claims, "disposals": disposals, "push": (run.meta["authority"] or {}).get("pushBranches"),
+            "claims": claims, "disposals": disposals, "push": (run.may() or {}).get("pushBranches"),
             "retained": {h for h, r in run.retention().items() if r["pending"]},
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "limits": limits, "hoursLeft": run.hours_left(),

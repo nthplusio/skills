@@ -2338,7 +2338,7 @@ class Run:
             "watchdog": self.watchdog_enabled(),
             "monitoring": {"wait": self.meta.get("delegateWait")},
             "root": self.meta["root"], "depth": self.meta["depth"],
-            "authority": self.meta["authority"], "agents": self.meta["agents"],
+            "authority": self.may(), "agents": self.meta["agents"],
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
             "running": [{"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                          "completion": (self.kind_of(r["handleKind"]) or {}).get("completion"),
@@ -2609,6 +2609,10 @@ class Run:
         if self.quality is None:
             return quality.unfrozen(self)
         return quality.summary(self.quality, self.plan, quality.observe(self, observed), quality.live_scopes(self))
+
+    def may(self):
+        """plan.json's authority as it holds now, which is never on record: see stack.now."""
+        return sibling("stack").now(self).authority
 
     def may_close(self):
         """Whether the lead closes a finished worker without asking the owner: yes, unless authority
@@ -3460,14 +3464,13 @@ def cmd_init(args):
         warnings.append(f"{root} is not a Git repository with a commit, so no baseline of the working tree was "
                         "recorded and no receipt can be taken for work done in place")
     stack, records = sibling("stack"), persistence.records_of(workspace)
-    answers = {flag: True for flag in stack.FLAGS.values() if plan["authority"].get(flag)}
+    answers, link, fault = {flag: True for flag in stack.FLAGS.values() if plan["authority"].get(flag)}, {}, None
     if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
-        held = stack.goal_answers(persistence.runs_of(records, {args.goal})[0])
-        answers = None if held is None else {flag: True for flag in answers if held.get(flag)}
-    above, link = None, {}
-    if args.depth > 1:  # A lead below holds at most what the run above it does.
-        held, above, link = stack.handed_down(args.parent_run, args.writer)
-        answers = {flag: True for flag in answers or {} if held.get(flag)}
+        first, link = stack.goal_record(records, args.goal)
+        answers = None if first is None else {flag: True for flag in answers if first.get(flag)}
+    if args.depth > 1:  # The owner answered the run above, so this one records only the tie to it, or its goal's.
+        (own, fault), answers = stack.tie(args.parent_run, args.writer), {}
+        link = link or own
     elif args.parent_run:
         raise Refusal("--parent-run names the run above a second-level lead's; it goes with --depth 2")
     state = {"rootSlug": plan["rootSlug"],
@@ -3495,13 +3498,13 @@ def cmd_init(args):
     with Lock(workspace):
         sibling("persistence").changed(workspace)
         authority = plan["authority"]
-        if args.goal or above:
+        if args.goal or args.depth > 1:
             run = Run(workspace)
-            authority, wider = stack.within(run, authority)
-            if wider:
-                run.meta["authority"] = authority
-                warnings.append(f"{stack.left_out(wider)}. " + (
-                    above or "If a card already answered S4 for this goal, run resume, then sync"))
+            held = stack.now(run)
+            authority = held.authority
+            if left := stack.left_out(run, held):
+                card = "If a card already answered S4 for this goal, run resume, then sync" if args.goal else ""
+                warnings.append(f"{left}. {fault or card}".rstrip())
                 run.attention(f"init: {warnings[-1]}")
                 run.save()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
@@ -3617,12 +3620,15 @@ def cmd_sync(args):
             run.meta["closing"] = closing
         run.meta["inspecting"] = facts["inspecting"] or run.meta["inspecting"]
         run.meta["delegateWait"] = facts["delegateWait"]
-        before = run.meta["authority"]
-        run.meta["authority"], wider = sibling("stack").within(run, run.plan["authority"])
-        if before is not None and before != run.meta["authority"]:
-            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.meta['authority'])}")
-        if wider:
-            warnings.append(sibling("stack").left_out(wider))
+        stack, before = sibling("stack"), run.may()
+        if args.parent_run:
+            stack.tie_again(run, args.parent_run)
+        run.meta["authority"] = run.plan["authority"]
+        held = stack.now(run)
+        if before is not None and before != held.authority:
+            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(held.authority)}")
+        if left := stack.left_out(run, held):
+            warnings.append(left)
             run.attention(f"sync: {warnings[-1]}")
         if run.meta["baseline"] is None:
             run.meta["baseline"] = take_baseline(root, run.workspace)
@@ -3705,7 +3711,7 @@ def cmd_sync(args):
                 "modelProfile": lifecycle().model_profile(run.settings), "activeSeats": lifecycle().active_seats(run.settings),
                 **run.plan_holds(),
                 "warnings": warnings, "schemaVersion": SCHEMA_VERSION, "upgradedFrom": run.upgraded_from,
-                "authority": run.meta["authority"], "limits": limits if args.refresh_settings else run.settings["limits"],
+                "authority": held.authority, "limits": limits if args.refresh_settings else run.settings["limits"],
                 "handleKinds": [kind["native"] for kind in run.meta["agents"]["kinds"]] + ["lead"]}
 
 
@@ -4916,7 +4922,7 @@ def report_text(run, out):
         still += [f"- {entry['agentId']} ({entry['handleKind']}, adopted: {entry['note']})"
                   for entry in run.adopted if not entry["closed"]]
         lines += ["", "## Agents still open", ""] + (still or ["- None."])
-        lines += ["", "## Authority on record", "", authority_line(run.meta["authority"])]
+        lines += ["", "## Authority on record", "", authority_line(run.may())]
     else:
         if running:
             lines += ["## Dispatched", ""]
@@ -5353,7 +5359,15 @@ def standing_rules(workspace):
     state = load("state.json")
     meta = state.get("run")
     meta = meta if isinstance(meta, dict) else {}
-    authority = meta["authority"] if "authority" in meta else load("plan.json").get("authority")
+    authority = None if "authority" in meta else load("plan.json").get("authority")
+    if meta.get("authority"):
+        recorded = intake.recorded_view.set(True)  # as next reads the run
+        try:
+            authority = Run(workspace).may()
+        except (Refusal, lifecycle().LifecycleError, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError):
+            pass  # The command says what is wrong. Until it is put right, the lead asks.
+        finally:
+            intake.recorded_view.reset(recorded)
     if not (isinstance(authority, dict) and isinstance(authority.get("offLimits"), list)):
         authority = None
     writer = meta.get("writer") if isinstance(meta.get("writer"), str) else None
@@ -5928,7 +5942,7 @@ def cmd_effect(args):
         if args.intend or args.check:
             if run.pause:
                 raise Refusal("the owner paused this scope; collect receipts but do not execute effects")
-            stack, op, lapsed = sibling("stack"), None, {}
+            stack, op = sibling("stack"), None
             if args.check:
                 op = next((o for o in data["operations"] if o["id"] == args.check), None)
                 if op is None:
@@ -5938,11 +5952,10 @@ def cmd_effect(args):
                         "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
                         else "it needs no execution"))
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
-            if action in stack.FLAGS:
-                why, lapsed = stack.standing(run)
-                if why:
-                    raise Refusal(why)
-            if action not in lc.GUARDED or (action == "merge" and stack.answers(run) is None):
+            held = stack.now(run) if action in stack.FLAGS else None
+            if held and held.stop:
+                raise Refusal(held.stop)
+            if action not in lc.GUARDED or (action == "merge" and not held.counted):
                 raise Refusal("name a concrete guarded action before acting" + (
                     f"; this run began before merge was one. {stack.ASK_AGAIN}" if action == "merge" else ""))
             if action != "merge" and (args.source or args.ci_passed):
@@ -5979,7 +5992,7 @@ def cmd_effect(args):
                     raise Refusal(why)
             else:
                 grants = list(sibling("intake").current_grants(run, data))
-                allowed, why, grant = stack.authorize(run, data, action, target, grants, merge, lapsed)
+                allowed, why, grant = stack.authorize(run, data, action, target, grants, merge, held)
                 if not allowed:
                     raise Refusal(why)
             if op:
@@ -6480,6 +6493,8 @@ def build_parser():
     p.add_argument("--model-event", choices=MODEL_EVENTS, help="record a confirmed quota change for future launches")
     p.add_argument("--evidence", help="host evidence of the usage limit or recovery, without credentials")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
+    p.add_argument("--parent-run", metavar="WORKSPACE", help="tie a second-level run with no task above on record to the run "
+                                                             "that dispatched its lead")
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
     p = command("review-decisions", cmd_review_decisions, writes=True)
