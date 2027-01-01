@@ -801,6 +801,28 @@ class SecondRun(authority.Effects):
         self.start(task("a"), authority=ALLOWS)
         self.assertIn("this run is not one", self.refused("sync", "--parent-run", self.workspace))
 
+    def test_a_goal_the_owner_started_takes_no_authority_from_another_run(self):
+        self.start(task("a"), authority={**ALLOWS, "pushBranches": False, "openPullRequest": False})
+        first, goal = self.workspace, json.loads((self.workspace / "parent.json").read_text())["goal"]
+        above = self.workspace = first.parent / "above"
+        above.mkdir()
+        self.plan(task("slice"), rootSlug="above", authority=STACKS)
+        self.ok("init", writer="boss")
+        self.ok("dispatch", "--task", "slice", "--handle-id", "lead", "--handle-kind", "thread", writer="boss")
+        self.workspace = first.parent / "next"
+        self.workspace.mkdir()
+        self.plan(task("next"), rootSlug="next", authority=STACKS)
+        why = self.refused("init", "--goal", goal, "--depth", 2, "--parent-run", above)
+        self.assertIn("the owner started", why)
+        self.assertFalse((self.workspace / "state.json").exists())
+        self.ok("init", "--goal", goal, "--depth", 2)
+        self.assertIn("the owner started", self.refused("sync", "--parent-run", above))
+        # A tie an earlier recorder took gives nothing either.
+        self.edit_state(lambda state: state["run"].update(above=str(above.resolve()), aboveTasks=["slice"]))
+        self.assertFalse(any(self.ok("next")["authority"][flag] for flag in stack.FLAGS.values()))
+        for action in ("push", "open-pr", "merge"):
+            self.assertIn("S4 options", self.denied(action, "work"))
+
     def test_a_run_of_a_goal_from_before_the_answers_counted_keeps_to_grants(self):
         self.start(task("a"), authority=ALLOWS)
         self.from_before()

@@ -3466,7 +3466,7 @@ def cmd_init(args):
     stack, records = sibling("stack"), persistence.records_of(workspace)
     answers, link, fault = {flag: True for flag in stack.FLAGS.values() if plan["authority"].get(flag)}, {}, None
     if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
-        first, link = stack.goal_record(records, args.goal)
+        first, link = stack.goal_record(records, args.goal, args.parent_run)
         answers = None if first is None else {flag: True for flag in answers if first.get(flag)}
     if args.depth > 1:  # The owner answered the run above, so this one records only the tie to it, or its goal's.
         (own, fault), answers = stack.tie(args.parent_run, args.writer), {}

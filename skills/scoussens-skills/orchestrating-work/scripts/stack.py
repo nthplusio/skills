@@ -27,6 +27,8 @@ UNREAD = ("the remote does not say which branch is its default; check that it ca
 ON_A_CARD = ("Put the S4 options that kickoff.py questions prints on a decision card word for word, record the owner's answer "
              "with reply-card or link-ruling --purpose design, then sync; or record a typed line with grant")
 ASK_AGAIN = f"plan.json allows more than the owner's kickoff answer, which an edit cannot widen. {ON_A_CARD}"
+OWNERS = ("the owner started its goal, so only the owner's own answers and grants count in it. Put work another run gave you "
+          "in a goal of its own: init without --goal")
 TIE = "Run sync --parent-run <workspace of the run above> once that run shows a task dispatched to this lead"
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
@@ -84,11 +86,13 @@ def now(run, live=True):
 
 
 def second_level(run):
-    """Whether a run above gave this lead its goal. A later run of that goal is at depth 1, so the goal's first run tells."""
-    if run.meta["depth"] > 1 or run.meta.get("above"):
-        return True
-    goal = getattr(run, "goal", {})
-    return len(goal.get("members", ())) > 1 and first_run(persistence.records_of(run.workspace), goal).get("depth", 2) > 1
+    """Whether a run above gave this lead its goal. Any later run of it may be at either depth, so the goal's first run tells."""
+    return began(run).get("depth", 2) > 1
+
+
+def began(run):
+    """What the run that began this run's goal recorded of itself."""
+    return first_run(persistence.records_of(run.workspace), run.goal) if hasattr(run, "goal") else run.meta
 
 
 def first_run(records, goal):
@@ -125,7 +129,7 @@ def tie_again(run, workspace):
     """Tie a second-level run that has no task above on record. A recorded tie stays, so no cancel is left behind."""
     if not second_level(run) or run.meta.get("aboveTasks"):
         raise Refusal(f"this run is tied to {run.meta['above']}; a tie to a task is not changed" if run.meta.get("above") else
-                      "--parent-run names the run above a second-level lead's, and this run is not one")
+                      f"--parent-run names the run above a second-level lead's, and this run is not one: {OWNERS}")
     link, fault = tie(workspace, run.meta["writer"])
     if fault or not link["aboveTasks"]:
         raise Refusal(fault or f"the run above, {workspace}, shows no task dispatched to {run.meta['writer']}")
@@ -161,6 +165,8 @@ def handed_down(run):
         why = "has a goal that is no longer open"
     elif "goal" in paused or above.workspace.name in paused:
         why = "is paused by the owner"
+    elif (first := began(run)).get("depth", 1) < 2 or first.get("above", workspace) != workspace:
+        why = "is not the run this goal is on record as begun under"
     elif not run.meta.get("aboveTasks"):
         why = f"shows no task dispatched to {lead}. {TIE}"
     elif not slices(above, lead, run.meta["aboveTasks"]):
@@ -178,13 +184,17 @@ def left_out(run, held):
     return f"authority: {', '.join(wider)} not taken. {'; '.join(why)}".replace(" no longer holds ", " does not hold ") if wider else None
 
 
-def goal_record(records, gid):
+def goal_record(records, gid, parent):
     """(what the runs of a goal recorded of the owner's kickoff answers, or None when none did; the tie a later run carries).
-    Each later run holds at most what the first did, so together they are the first's. A goal from a run above has none."""
+    Each later run holds at most what the first did, so together they are the first's. A goal from a run above has none, and only such a goal can be
+    tied to a parent."""
     goal = persistence.read_record(persistence.goal_path(records, gid))[0]
     found = [recorder.read_json(ws / "state.json", "state.json")["run"] for ws in persistence.runs_of(records, {gid})[0]
              if (ws / "state.json").exists()]
-    if goal and first_run(records, goal).get("depth", 2) > 1:
+    second = goal and first_run(records, goal).get("depth", 2) > 1
+    if parent and not second:
+        raise Refusal(f"--parent-run cannot tie a run of {gid}: {OWNERS}")
+    if second:
         tied = max((meta for meta in found if "above" in meta), default={},
                    key=lambda meta: (bool(meta.get("aboveTasks")), meta["startedAt"]))
         return {}, {key: tied[key] for key in ("above", "aboveTasks") if key in tied}
