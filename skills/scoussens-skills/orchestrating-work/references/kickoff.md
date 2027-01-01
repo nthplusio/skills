@@ -16,13 +16,13 @@ Ask the owner how to run a new goal in one message, after they approve the goal 
 | S1, decisions | `determination` for this run |
 | S2, models | `setup.models`: `economy` uses the general model for judgment work, `strong` uses the judgment model for general work. `strong` is left out when that model outranks the lead, because the plan check would refuse the run |
 | S3, workers | `setup.concurrent`. `S3=4` picks a number that is not listed |
-| S4, publishing | `authority.pushBranches` and `authority.openPullRequest`. Left out when the root is not in Git |
+| S4, publishing | `authority.pushBranches`, `authority.openPullRequest` and `authority.mergeStack`. Left out when the root is not in Git |
 | S5, checker | `setup.checker`: `different` moves the `verifier` seat to a model that does none of the work, `saved` keeps the saved one. Left out when the saved checker already differs, or no other configured model is as strong |
 
 These answers change this run only. When the owner wants to keep them, save them with `configuring-skills`.
 
-S4 records what workers may do. An effect you perform yourself still needs a [verified grant](lifecycle.md#verify-the-original-message-or-rule), and no answer here permits a merge, deployment or spending.
+S4 holds for the whole run, so ask for no typed permission it already gives. S4d lets you [merge the run's own stacked branches](integration.md#merge-a-stacked-branch). Merging into the default or base branch, deployment and spending still need a [verified grant](lifecycle.md#verify-the-original-message-or-rule).
 
 The questions use `S` numbers so a reply can never answer a decision card, which uses `D`. Keep them out of the decision ledger. After `init`, the reply can appear in `next.intake`. Route it as `clarification`, and cite the message that stated the goal, not this reply or the approval, when you record the directive.
 
-To change an answer mid-run, edit `plan.setup` and run `sync --refresh-settings`.
+To change an answer mid-run, edit `plan.setup` and run `sync --refresh-settings`. For a wider S4, put its options word for word on an `approval` card, record the owner's letter with `reply-card`, edit `authority` and `sync`. The newest answer holds.

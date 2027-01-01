@@ -545,7 +545,7 @@ Your final message is your handoff; the lead reads nothing else:
 live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
 
 ## Target
-`<task name>` at `<branch or commit>`
+`<task name>` at `<full commit>`
 
 ## What I ran
 - <command or step> -> <what happened>
@@ -644,7 +644,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     attempt = row.get("attempts", 0) + 1
     if attempt > 1 and task.get("retryScope"):
         task = {**task, "scopedGoal": task["retryScope"], "brief": None, "verify": None}
-    authority = plan.get("authority") or {}
+    authority = meta["authority"] or {}
     monitor = coordination.is_monitor(task)
     if monitor:
         if task.get("seat") not in ("mechanical", "worker_mechanical"):
@@ -701,6 +701,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if plan.get("baseBranch"):
         may_push = authority.get("pushBranches") and not task.get("support")
         out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
+    if authority.get("mergeStack"):
+        out.append("- The lead merges this run's branches into its integration branch once each passes its check and CI. "
+                   "Merging into the default or base branch stays the owner's.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
     out += [f"- Not part of this goal: {text}" for text in excludes]
@@ -728,7 +731,7 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     out += ["", "## Working rules", SAVE_BRIEF.format(path=save_to), "", MONITOR_RULES if monitor else WORKING_RULES, ""]
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
-        handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
+        handoff = handoff.replace("`<task name>` at `<full commit>`", f"`<integration branch>` at `{candidate}`")
     out.extend([FINDING_RULE, "", *([] if monitor else [DECISION_RULE, ""]), handoff])
     return "\n".join(out)
 
@@ -1436,7 +1439,7 @@ def cmd_brief(args):
             quoted, marks = ("", {}) if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, args.task)
             if marks:
                 brief["snapshot"] = marks
-            text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
+            text = brief_text(record, run.plan, run.ledger, {**run.meta, "authority": run.may()}, run.rows, args.task,
                               args.report, save_to, candidate,
                               (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
                               verifying(run, args.task) if row["type"] == "verifier" else None, quoted)

@@ -373,11 +373,12 @@ def evaluate(snapshot, now):
             ("authority says to ask before you close a worker", any(not item.get("adopted") for item in items)),
             ("the run did not dispatch an adopted agent, so nothing here shows its work is saved",
              any(item.get("adopted") for item in items))) if some]
+        held = f" {snapshot['retireHold']}" if tracked and not out["storage"].get("current") else ""
         blocks = " ".join(f"--block {shlex.quote(item['closureBlock'])}" for item in items)
         return (f"Ask the owner, in one decision-needed card, whether you may close "
                 f"{', '.join(item['agentId'] for item in items)}: {'; '.join(why)}. Say what each one did "
                 f"and where its work is. Use `{blocks}`. Link the ID in plan.decisionIds, sync, review "
-                "and use claim-card before presenting it once.")
+                f"and use claim-card before presenting it once.{held}")
 
     def close(items):
         if tracked:

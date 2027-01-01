@@ -246,6 +246,24 @@
           "type": "boolean",
           "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init and made true once the lead can be read. false lets delivery and design rulings rest on the lead's word while no adapter file is named. Absent in a run that predates the record, which takes neither."
         },
+        "above": {
+          "type": "string",
+          "description": "the workspace of the run above a second-level run, named with --parent-run or carried by a later run of its goal. What this run may do on that run's authority is read there each time and never recorded here."
+        },
+        "aboveTasks": {
+          "type": "array", "items": {"type": "string"},
+          "description": "the tasks the run above showed as dispatched to this run's lead when it was tied. That run's authority counts only while one still is."
+        },
+        "kickoffAuthority": {
+          "type": "object",
+          "description": "what the owner's kickoff answers let the lead do without a separate grant, recorded by init. plan.json's authority counts only within it, or within a later answer linked to the goal. Empty in a second-level run, and ignored there. Absent in a run that predates it, which needs a grant for each.",
+          "additionalProperties": false,
+          "properties": {
+            "pushBranches": {"type": "boolean"},
+            "openPullRequest": {"type": "boolean"},
+            "mergeStack": {"type": "boolean"}
+          }
+        },
         "inspecting": {
           "type": [
             "string",
@@ -656,6 +674,11 @@
               "$ref": "#/$defs/integration"
             }
           ]
+        },
+        "landed": {
+          "type": "array", "description": "what integrate recorded for the task with --commit, in any attempt: the starting commit then on record, the branch head and the commit",
+          "items": {"type": "object", "required": ["start", "tip", "commit"], "additionalProperties": false,
+                    "properties": {"start": {"type": ["string", "null"]}, "tip": {"type": "string"}, "commit": {"type": "string"}}}
         },
         "history": {
           "type": "array",

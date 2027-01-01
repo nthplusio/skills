@@ -41,7 +41,7 @@ Usage:
   run.py record-close <workspace> --writer ID --seen TOKEN --evidence OBSERVATION
   run.py grant <workspace> --writer ID --seen TOKEN --principal P --source-channel C --source-ref REF --authenticated
                (--action A --target T [--deny] [--until TIME] | --revoke GRANT)
-  run.py effect <workspace> --writer ID (--intend ACTION --target T [--detail TEXT] |
+  run.py effect <workspace> --writer ID (--intend ACTION --target T [--base BRANCH] [--detail TEXT] |
                 --settle OP --outcome done|absent|failed --evidence TEXT)
   run.py classify <workspace> --writer ID --handle-id ID --as related|unrelated|unknown|retained --note TEXT
                   [--until task:NAME|decision:ID|follow-up:ID]... [--review TEXT]
@@ -698,6 +698,18 @@ def keep_reader(workspace):
                 run.save()
     except (Refusal, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # a run the command cannot read either; the command says why
+
+
+def notice_releases(workspace, recorded=False):
+    """After a command, tell the runs below which of the owner's releases no longer hold here."""
+    view = intake.recorded_view.set(recorded)
+    try:
+        intake.notice(workspace, Run)
+    except (Refusal, lifecycle().LifecycleError, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError,
+            AttributeError):
+        pass  # a run with no goal, or one whose messages this command cannot read
+    finally:
+        intake.recorded_view.reset(view)
 
 
 def saved_facts(root, harness):
@@ -2344,7 +2356,7 @@ class Run:
             "watchdog": self.watchdog_enabled(),
             "monitoring": {"wait": self.meta.get("delegateWait")},
             "root": self.meta["root"], "depth": self.meta["depth"],
-            "authority": self.meta["authority"], "agents": self.meta["agents"],
+            "authority": self.may(), "agents": self.meta["agents"],
             "elapsedHours": elapsed, "hoursBudget": limits["hours"] or None, "taskHours": task_hours or None,
             "running": [{"task": r["name"], "agentId": r["agentId"], "handleKind": r["handleKind"],
                          "completion": (self.kind_of(r["handleKind"]) or {}).get("completion"),
@@ -2522,7 +2534,8 @@ class Run:
             "linking": {held for _, held in unlinked.values()},
             "referrals": {i["id"]: f"Record the answer with `{self.decisions_cli('resolve', i['id'], '--outcome <answer>')}`."
                           for i in follow if i["state"] == "referred"},
-            "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"), "retireHold": RECOVERY_HOLD,
+            "steps": self.steps(out), "ledgerCheck": self.decisions_cli("check"),
+            "retireHold": recovery_hold(self, out.get("storage")),
             **{key: f"{CLI} {command} {ws} --writer {shell_word(writer)} --seen {self.token}" for key, command in (
                 ("inspect", "inspect"), ("close", "close"), ("reviewDecisions", "review-decisions"))},
             "reconcile": f"{CLI} reconcile {ws}",
@@ -2614,6 +2627,10 @@ class Run:
         if self.quality is None:
             return quality.unfrozen(self)
         return quality.summary(self.quality, self.plan, quality.observe(self, observed), quality.live_scopes(self))
+
+    def may(self):
+        """plan.json's authority as it holds now, which is never on record: see stack.now."""
+        return sibling("stack").now(self).authority
 
     def may_close(self):
         """Whether the lead closes a finished worker without asking the owner: yes, unless authority
@@ -3255,7 +3272,7 @@ def read_handoff(text, verifier=False, target=None, bound=False):
                 break
     checked = None
     if verifier:
-        named = re.search(r"\bat\s+[`*_\s]*([0-9a-fA-F]{7,40})\b", (values(text, "Target") or [""])[0])
+        named = re.search(r"\bat\s+[`*_\s]*([0-9a-fA-F]{7,64})\b", (values(text, "Target") or [""])[0])
         checked = named.group(1).lower() if named else None
         if bound and verdict in PASSED and checked is None:
             problems.append("## Target names no commit, and a final check's pass belongs to the commit it checked: "
@@ -3468,12 +3485,24 @@ def cmd_init(args):
     if baseline is None:
         warnings.append(f"{root} is not a Git repository with a commit, so no baseline of the working tree was "
                         "recorded and no receipt can be taken for work done in place")
+    stack, records = sibling("stack"), persistence.records_of(workspace)
+    answers, link, fault = {flag: True for flag in stack.FLAGS.values() if plan["authority"].get(flag)}, {}, None
+    if args.goal:  # The owner answered for the goal, so another run of it starts within those answers.
+        first, link = stack.goal_record(records, args.goal, args.parent_run)
+        answers = None if first is None else {flag: True for flag in answers if first.get(flag)}
+    if args.depth > 1:  # The owner answered the run above, so this one records only the tie to it, or its goal's.
+        (own, fault), answers = stack.tie(args.parent_run, args.writer), {}
+        link = link or own
+    elif args.parent_run:
+        raise Refusal("--parent-run names the run above a second-level lead's; it goes with --depth 2")
     state = {"rootSlug": plan["rootSlug"],
              "run": {"schemaVersion": SCHEMA_VERSION, "runId": args.run_id or f"{plan['rootSlug']}-{now()[:10]}",
                      "writer": args.writer, "harness": args.harness, "depth": args.depth,
                      "startedAt": now(), "revision": 0, "settings": settings, "settingsRevision": revision,
                      "root": str(root), "authority": plan["authority"], "agents": agents, "baseline": baseline,
-                     "planDigest": plan_digest(plan), **saved_facts(root, args.harness),
+                     "planDigest": plan_digest(plan), **({} if answers is None else {"kickoffAuthority": answers}),
+                     **link,
+                     **saved_facts(root, args.harness),
                      **({} if reader is None else {"reader": reader})},
              "tasks": [new_row(resolved_task(t, settings), plan) for t in plan["tasks"]], "adopted": [], "attention": []}
     sibling("planning").assign_keys(state["run"], plan)
@@ -3490,10 +3519,20 @@ def cmd_init(args):
                                                            args.store, approve)
     with Lock(workspace):
         sibling("persistence").changed(workspace)
+        authority = plan["authority"]
+        if args.goal or args.depth > 1:
+            run = Run(workspace)
+            held = stack.now(run)
+            authority = held.authority
+            if left := stack.left_out(run, held):
+                card = "If a card already answered S4 for this goal, run resume, then sync" if args.goal else ""
+                warnings.append(f"{left}. {fault or card}".rstrip())
+                run.attention(f"init: {warnings[-1]}")
+                run.save()
     return {"ok": True, "runId": state["run"]["runId"], "lead": lead, "goal": goal, "tasks": len(state["tasks"]),
             "approval": approval and {key: approval[key] for key in ("code", "source", "verifiedBy")},
             "warnings": warnings,
-            "limits": settings["limits"], "seats": settings["seats"], "authority": plan["authority"],
+            "limits": settings["limits"], "seats": settings["seats"], "authority": authority,
             "determination": settings["policy"],
             "handleKinds": [kind["native"] for kind in agents["kinds"]] + ["lead"],
             "baseline": baseline and baseline["head"]}
@@ -3603,9 +3642,16 @@ def cmd_sync(args):
             run.meta["closing"] = closing
         run.meta["inspecting"] = facts["inspecting"] or run.meta["inspecting"]
         run.meta["delegateWait"] = facts["delegateWait"]
-        before, run.meta["authority"] = run.meta["authority"], run.plan["authority"]
-        if before is not None and before != run.plan["authority"]:
-            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(run.plan['authority'])}")
+        stack, before = sibling("stack"), run.may()
+        if args.parent_run:
+            stack.tie_again(run, args.parent_run)
+        run.meta["authority"] = run.plan["authority"]
+        held = stack.now(run)
+        if before is not None and before != held.authority:
+            run.attention(f"sync: authority changed from {json.dumps(before)} to {json.dumps(held.authority)}")
+        if left := stack.left_out(run, held):
+            warnings.append(left)
+            run.attention(f"sync: {warnings[-1]}")
         if run.meta["baseline"] is None:
             run.meta["baseline"] = take_baseline(root, run.workspace)
             if run.meta["baseline"]:
@@ -3687,7 +3733,7 @@ def cmd_sync(args):
                 "modelProfile": lifecycle().model_profile(run.settings), "activeSeats": lifecycle().active_seats(run.settings),
                 **run.plan_holds(),
                 "warnings": warnings, "schemaVersion": SCHEMA_VERSION, "upgradedFrom": run.upgraded_from,
-                "authority": run.meta["authority"], "limits": limits if args.refresh_settings else run.settings["limits"],
+                "authority": held.authority, "limits": limits if args.refresh_settings else run.settings["limits"],
                 "handleKinds": [kind["native"] for kind in run.meta["agents"]["kinds"]] + ["lead"]}
 
 
@@ -4674,10 +4720,16 @@ def cmd_integrate(args):
                               f"{args.task}'s branch keeping its commits, then record the merge commit")
         if report["ok"] is False:
             raise receipt_refusal(report)
+        if mode == "commit" and top and (why := sibling("stack").integrate_fault(
+                run, lifecycle_data(run), top, args.task, commit, report["tip"])):
+            raise Refusal(why)
         if report["ok"] is None:
             run.attention(f"{args.task}: recorded as integrated with no receipt, because {report['reason']}; "
                           "its changed paths were not compared with its pathsAllowed")
         row["whereabouts"] = "in-place" if args.in_place else "branch"  # the lead found the work and brought it in
+        if mode == "commit" and top:  # kept through rework, when these commits stay under the next merge
+            entry = {"start": row["startCommit"], "tip": report["tip"], "commit": commit}
+            row["landed"] = [*(e for e in row.get("landed", []) if e != entry), entry]
         row["integration"] = {"mode": mode, "commit": commit,
                               "ref": report.get("ref"), "tip": report.get("tip"), "attempt": row["attempts"],
                               "changed": len(report["changed"]) if report["ok"] else None, "at": now()}
@@ -4777,8 +4829,9 @@ def authority_line(authority):
         return "No authority on record: ask the owner before you push, open a pull request or close an agent."
     limits = ", ".join(authority["offLimits"]) or "none named"
     close = "only after the owner agrees" if authority.get("closeWorkers") is False else "yourself"
+    merge = "Merge only checked stacked branches." if authority.get("mergeStack") else "Merging needs a grant."
     return (f"Authority: push branches {yes(authority.get('pushBranches'))}; open a pull request "
-            f"{yes(authority.get('openPullRequest'))}; off limits: {limits}; close finished workers {close}.")
+            f"{yes(authority.get('openPullRequest'))}; off limits: {limits}; close finished workers {close}. {merge}")
 
 
 def report_text(run, out):
@@ -4891,7 +4944,7 @@ def report_text(run, out):
         still += [f"- {entry['agentId']} ({entry['handleKind']}, adopted: {entry['note']})"
                   for entry in run.adopted if not entry["closed"]]
         lines += ["", "## Agents still open", ""] + (still or ["- None."])
-        lines += ["", "## Authority on record", "", authority_line(run.meta["authority"])]
+        lines += ["", "## Authority on record", "", authority_line(run.may())]
     else:
         if running:
             lines += ["## Dispatched", ""]
@@ -5328,7 +5381,15 @@ def standing_rules(workspace):
     state = load("state.json")
     meta = state.get("run")
     meta = meta if isinstance(meta, dict) else {}
-    authority = meta["authority"] if "authority" in meta else load("plan.json").get("authority")
+    authority = None if "authority" in meta else load("plan.json").get("authority")
+    if meta.get("authority"):
+        recorded = intake.recorded_view.set(True)  # as next reads the run
+        try:
+            authority = Run(workspace).may()
+        except (Refusal, lifecycle().LifecycleError, sibling("persistence").Refusal, OSError, ValueError, KeyError, TypeError):
+            pass  # The command says what is wrong. Until it is put right, the lead asks.
+        finally:
+            intake.recorded_view.reset(recorded)
     if not (isinstance(authority, dict) and isinstance(authority.get("offLimits"), list)):
         authority = None
     writer = meta.get("writer") if isinstance(meta.get("writer"), str) else None
@@ -5398,6 +5459,7 @@ def cmd_intake(args):
             for key in args.decision:
                 entry = sibling("quality").entry(run.ledger, key)
                 sibling("amp_cards").check_launch_card(entry, run.goal["id"])
+                intake.check_letter_card(run, entry)
                 if intake.lead_host(run):
                     sibling("amp_cards").check_requirement_card(run, entry)
         data = lifecycle_data(run) if args.command == "assign-role" else None
@@ -5405,8 +5467,13 @@ def cmd_intake(args):
         result = args.transition(run, args, data) if data else args.transition(run, args)
         for key in run.goal.get("rulings", {}).keys() - linked:  # reply-card or link-ruling recorded it just now
             run.goal["rulings"][key]["recordedIn"] = {"run": run.workspace.resolve().name}
+        given = {}
+        if args.command in ("reply-card", "link-ruling") and "observation" in result:
+            grants = lifecycle_data(run)
+            given = intake.grant_by_letter(run, grants, result["observation"])
+            data = grants if "grant" in given else None
         changed = intake.save(run, args.command, data=data)
-        return {"ok": True, "unchanged": not changed, "receipt": result}
+        return {"ok": True, "unchanged": not changed, "receipt": result, **given}
 
 
 def cmd_record(args):
@@ -5597,8 +5664,39 @@ def shared_capacity(run, pool, claims=None, disposals=None, paths=None):
     return {**lifecycle().capacity(runs, pool), "unreadable": unreadable}
 
 
-RECOVERY_HOLD = ("Hold external effects until a verified durable checkpoint exists. Resume with an owner-approved "
-                 "--store outside the workspace or repair the existing store and run checkpoint.")
+STORE_LINE = re.compile(r"^- \*\*Store\.\*\* Where `(\w+)` is set, `([^`]+)`", re.M)
+
+
+def store_folder(run):
+    """Where this lead keeps its checkpoints when nobody named a folder: the one its harness's reference names for
+    this host, else one in the user's own state folder."""
+    harness, intake = run.meta["harness"], sibling("intake")
+    try:
+        saved = (harness_facts.load(run.meta["root"] or ".") or {}).get("harnesses", {})
+    except ValueError:
+        saved = {}
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(name) for name in (harness, intake.session_host(run.meta["writer"])) if name}
+    for name in sorted(known | (harness_facts.names(key, saved[key]) if key else set())):
+        path = SKILL / "references" / f"{name}.md"
+        named = STORE_LINE.search(path.read_text(encoding="utf-8")) if path.is_file() else None
+        if named and os.environ.get(named[1]):
+            return Path(run.meta["root"]) / named[2]
+    root = Path(run.meta["root"] or run.workspace.parent.parent).resolve()  # one lead may work in two repositories
+    return (Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "orchestrate"
+            / f"{root.name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}")
+
+
+def recovery_hold(run, storage):
+    """Why an effect waits for a checkpoint, and the one command that makes it. The lead runs it without asking."""
+    who = f"--root {shell_word(run.workspace.resolve().parent.parent)} --handle {shell_word(run.meta['writer'])}"
+    hold = "Hold external effects until a verified durable checkpoint exists. Run"
+    if (storage or {}).get("class") == "durable":
+        return f"{hold} `{CLI} checkpoint {who}` yourself" + (f" ({storage['fault']})." if storage.get("fault") else ".")
+    store = sibling("persistence")
+    folder = store.store_dir(os.environ.get(store.STORE_ENV)) or store_folder(run)
+    return (f"{hold} `{CLI} resume {who} --store {shell_word(folder)}` yourself; where the run keeps its records is "
+            "your choice. Then observe the workers again.")
 
 
 def reconcile_host(run, data, storage, view):
@@ -5617,7 +5715,8 @@ def reconcile_host(run, data, storage, view):
                 reason = str(err)
         elif action["do"] == "archive":
             why, _ = archive_gate(run, data, action["handle"], at)
-            reason = view.pause or why or (run.tracks_closeout and not storage.get("current") and RECOVERY_HOLD)
+            reason = view.pause or why or (run.tracks_closeout and not storage.get("current")
+                                            and recovery_hold(run, storage))
         elif action["do"] == "record-close":
             action["command"] = (f"{CLI} record-close {shell_word(run.workspace.resolve())} "
                                  f"--writer {shell_word(run.meta['writer'])} --seen {run.token} --evidence {action['evidence']}")
@@ -5865,7 +5964,7 @@ def cmd_effect(args):
         if args.intend or args.check:
             if run.pause:
                 raise Refusal("the owner paused this scope; collect receipts but do not execute effects")
-            op = None
+            stack, op = sibling("stack"), None
             if args.check:
                 op = next((o for o in data["operations"] if o["id"] == args.check), None)
                 if op is None:
@@ -5875,11 +5974,22 @@ def cmd_effect(args):
                         "look it up on the host and settle it before running it again" if op["status"] == "uncertain"
                         else "it needs no execution"))
             action, target = (op["action"], op["target"]) if op else (args.intend, args.target)
-            if action not in lc.GUARDED:
-                raise Refusal("name a concrete guarded action before acting")
+            held = stack.now(run) if action in stack.FLAGS else None
+            if held and held.stop:
+                raise Refusal(held.stop)
+            if action not in lc.GUARDED or (action == "merge" and not held.counted):
+                raise Refusal("name a concrete guarded action before acting" + (
+                    f"; this run began before merge was one. {stack.ASK_AGAIN}" if action == "merge" else ""))
+            if action != "merge" and (args.source or args.ci_passed):
+                raise Refusal("--source and --ci-passed only apply to a merge")
+            if action != "open-pr" and args.base:
+                raise Refusal("--base only applies to open-pr")
+            merge = {key: op.get(key) for key in ("source", "commit", "ci")} if op else \
+                {"source": args.source, "commit": args.commit, "ci": args.ci_passed}
             needs_store = run.tracks_closeout or action == "delete"
-            if op and needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal("hold the effect until its intent has a verified durable checkpoint")
+            if op and needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
+                raise Refusal("hold the effect until its intent has a verified durable checkpoint. "
+                              + recovery_hold(run, storage))
             if not target:
                 raise Refusal("--intend needs --target")
             if action == "archive":
@@ -5905,7 +6015,8 @@ def cmd_effect(args):
                 if not allowed:
                     raise Refusal(why)
             else:
-                allowed, why, grant = lc.authorize(None, action, target, sibling("intake").current_grants(run, data))
+                grants = list(sibling("intake").current_grants(run, data))
+                allowed, why, grant = stack.authorize(run, data, action, target, grants, merge, held)
                 if not allowed:
                     raise Refusal(why)
             if op:
@@ -5934,8 +6045,8 @@ def cmd_effect(args):
                 return {"ok": True, "operation": op, "authorized": True,
                         "next": f"execute it now with the host, then settle {op['id']} with what the host shows"}
             if args.commit:
-                if action != "push":
-                    raise Refusal("--commit only applies to a push")
+                if action not in ("push", "merge"):
+                    raise Refusal("--commit only applies to a push or a merge")
                 check_product_commit(top_of(run.meta["root"]), args.commit)
             title = None
             if action == "launch":
@@ -5944,7 +6055,11 @@ def cmd_effect(args):
                     title = row["reserved"]["title"]
                 elif row["status"] == "pending" or run.retry_reason(row):
                     title = lifecycle().launch_title(run.meta["runId"], row)
-            op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title)
+            op, new = lc.intend(data, action, target, grant, detail=args.detail, commit=args.commit, title=title,
+                                source=args.source, ci=args.ci_passed,
+                                base=args.base and stack.bare(args.base, stack.remotes(top_of(run.meta["root"]))))
+            if new and action == "open-pr" and not args.base:
+                raise Refusal("name the branch the pull request merges into with --base")
             if new and action == "launch":
                 launch_gate(run, target, "launch", effect=op["id"])
             if new and action == "delete":
@@ -5953,8 +6068,12 @@ def cmd_effect(args):
                 return {"ok": True, "operation": op, "duplicate": True,
                         "advice": f"{op['id']} is already on record as {op['status']}; do not run the effect again. "
                                   + ("Settle it with what the host shows." if op["status"] != "done" else "")}
-            if needs_store and not (sibling("persistence").run_health(run.workspace) or {}).get("current"):
-                raise Refusal(RECOVERY_HOLD)
+            if needs_store and not (storage := sibling("persistence").run_health(run.workspace) or {}).get("current"):
+                raise Refusal(recovery_hold(run, storage))
+            if action == "open-pr" and (top := top_of(run.meta["root"])):
+                known = stack.remotes(top)
+                op["bases"] = stack.plan_bases(run, known)
+                stack.heads_now(run, data, top, stack.remote_of(target, known), stack.plain(target, known), known)
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,
                     "next": f"run effect --check {op['id']} right before you execute it, then settle it"}
@@ -6384,6 +6503,8 @@ def build_parser():
     p.add_argument("--root", default=".", help="repository whose orchestrate settings, saved discovery and working tree apply")
     p.add_argument("--models", metavar="FILE", help=MODELS_HELP)
     p.add_argument("--depth", type=int, default=1, help="1 for the lead the owner invoked, 2 for a lead it spawned")
+    p.add_argument("--parent-run", metavar="WORKSPACE", help="with --depth 2, the workspace of the run that "
+                                                             "dispatched you, whose authority limits this one's; without it this run has none")
     p.add_argument("--goal", help="an open goal of yours this run continues; without it, init records a new goal")
     p.add_argument("--store", help="a folder that survives losing this workspace, where every transition is "
                                    "checkpointed; defaults to ORCHESTRATE_STORE, else recovery is local-only")
@@ -6403,6 +6524,8 @@ def build_parser():
     p.add_argument("--model-event", choices=MODEL_EVENTS, help="record a confirmed quota change for future launches")
     p.add_argument("--evidence", help="host evidence of the usage limit or recovery, without credentials")
     p.add_argument("--root", help="the repository, when it is not the one this run recorded")
+    p.add_argument("--parent-run", metavar="WORKSPACE", help="tie a second-level run with no task above on record to the run "
+                                                             "that dispatched its lead")
     command("next", cmd_next)
     command("plan-record", cmd_plan_record, writes=True)
     p = command("review-decisions", cmd_review_decisions, writes=True)
@@ -6573,7 +6696,7 @@ def build_parser():
     q.add_argument("--note", action="append", default=[], help="a line for Notes; repeat")
     q.add_argument("--follow-up", action="append", default=[], help="a line for Suggested follow-ups; repeat")
     q.add_argument("--target", help="a verifier's task, or a final check's integration branch")
-    q.add_argument("--at", help="a verifier: the branch or commit it checked; a final check: the full candidate commit")
+    q.add_argument("--at", help="a verifier: the full commit it checked; a final check: the full candidate commit")
     q.add_argument("--candidate", metavar="COMMIT", help="a final check: the full commit its brief named")
     q.add_argument("--ran", action="append", default=[], help="a line for What I ran; repeat")
     q.add_argument("--finding", action="append", default=[], help="a line for Findings; repeat")
@@ -6654,7 +6777,12 @@ def build_parser():
     p.add_argument("--revoke", metavar="GRANT", help="revoke a recorded grant")
     p = command("effect", cmd_effect, writes=True)
     p.add_argument("--intend", metavar="ACTION", help="save the intent of an effect before it runs")
-    p.add_argument("--commit", help="full local commit ID for a push to a named target")
+    p.add_argument("--commit", help="full local commit ID for a push to a named target, or the head of the branch a merge "
+                                    "takes in")
+    p.add_argument("--source", metavar="BRANCH", help="the pushed branch a merge takes into --target")
+    p.add_argument("--ci-passed", metavar="JSON", help="CI's result for --commit, for a merge; see "
+                                                                  "references/integration.md")
+    p.add_argument("--base", metavar="BRANCH", help="the branch a pull request from --target merges into, for open-pr")
     p.add_argument("--target")
     p.add_argument("--detail")
     p.add_argument("--check", metavar="OP", help="check authority and freshness again right before executing OP")
@@ -6728,6 +6856,11 @@ def main(argv=None):
             print(json.dumps({**err.report, "rules": standing_rules(args.workspace)}, indent=2))
         print(f"error: {err}", file=sys.stderr)
         return 1
+    finally:
+        for workspace in ([args.workspace] if hasattr(args, "workspace") else
+                          sibling("persistence").run_dirs(Path(args.root).resolve() / ".orchestrate")
+                          if args.command == "resume" else ()):
+            notice_releases(workspace, args.command in ("next", "stop-check"))
 
 
 if __name__ == "__main__":

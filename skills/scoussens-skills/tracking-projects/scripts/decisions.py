@@ -79,10 +79,12 @@ more options, `approval` between two or more that need no `then`, `action` for s
 said unprompted, which is recorded as answered, and `decided` for a choice made without asking. `submit FILE` checks
 the whole form, names every fault in one refusal and saves nothing on a fault. An option holds its `text`, `then`, what
 happens if the owner picks it, and on at most one of them `recommended`, with `because` and `gives_up`; a form that flags
-none gives `no_recommendation`. No text names an option by its letter. `new --from ID` prints the form that holds a
+none gives `no_recommendation`. An option can carry a `grant`: the guarded `action` it allows, on what `target`, and
+perhaps `until` when. Its text names the target, and the card prints the grant after it, so the owner's letter can give
+that permission. No text names an option by its letter. `new --from ID` prints the form that holds a
 decision's card; `edit ID FILE` puts it back in place of an unseen card, and `replace ID FILE` gives a shown one
 the next id. A new ledger starts at version 8, whatever command first saves it. A version 8 record keeps the form as it was filled, and prints the recommendation from the flagged option's
-text and because; `tags`, `supersedes_part` and an option's `in_example` need one. A version 7 ledger stores each option
+text and because; `tags`, `supersedes_part` and an option's `in_example` or `grant` need one. A version 7 ledger stores each option
 as its text followed by its then, and the recommendation as that option's letter and text, then its because. On a
 version 8 ledger, words that only pick one option, such as "D4b", store it and `holds`, its text. `answer` refuses any
 other words until --choice gives the letter read in them, or other. Such an answer, in the owner's own words, and a
@@ -236,7 +238,7 @@ FORMS = {
 NEEDED = {"choice": ("question", "why", "now", "options"), "approval": ("question", "why", "now", "options"),
           "action": ("question", "why", "now", "steps", "if_wait"), "direction": ("words", "where", "holds"),
           "decided": ("decided", "by", "why", "undo")}
-RECORDS_ONLY = ("tags", "supersedes_part", "in_example")  # what a version 7 ledger has no place for
+RECORDS_ONLY = ("tags", "supersedes_part", "in_example", "grant")  # what a version 7 ledger has no place for
 PART_CAP = 12  # words that name the part of a decision a later one replaces
 HOLDS_CAP = 40  # words in the sentence --holds gives for an answer in the owner's own words
 # Where a second sentence starts: an end mark, then more text. The abbreviations end no sentence.
@@ -251,6 +253,9 @@ HINTS = {
     "text": f"<what the owner would pick, as one sentence; with then, at most {ITEM_CAPS['options'][1]} words>",
     "then": "<what happens if they pick it>",
     "in_example": "<optional: what it does to the example>",
+    "grant": {"action": "<optional: the guarded action this option allows, such as push>",
+              "target": "<what it allows that on, spelled as in text>",
+              "until": "<optional: when that ends, with its offset>"},
     "because": f"<on the option you recommend and no other: why, in one sentence of at most {REASON_CAP} words>",
     "gives_up": f"<optional: what that costs and why it is acceptable; at most {CAPS['tradeoff']} words>",
     "no_recommendation": "<only when you flag no option: why you cannot recommend one>",
@@ -649,7 +654,11 @@ class Option(str):
 def option_from(parts):
     """An option object as the string a version 7 ledger holds."""
     text, then = parts["text"], parts.get("then")
-    option = Option(f"{sentence(text)} {one_line(then)}" if then else text)
+    said = f"{sentence(text)} {one_line(then)}" if then else text
+    if grant := parts.get("grant"):  # printed, so the owner reads exactly what the letter gives
+        said = (f"{sentence(said)} Allows {grant['action']} on `{grant['target']}` until "
+                f"{grant.get('until', 'you revoke it')}.")
+    option = Option(said)
     option.parts = {key: value for key, value in parts.items() if key != "recommended"}
     return option
 
@@ -2148,7 +2157,7 @@ def blank_form(template, in_parts):
     form = {"template": template, **({"tags": [HINTS["tags"]]} if in_parts else {})}
     for name in FORMS[template]:
         if name == "options":
-            option = hinted(("text", "then", "in_example"))
+            option = hinted(("text", "then", "in_example", *(["grant"] if template == "approval" else [])))
             form[name] = [{**option, "recommended": hinted(("because", "gives_up"))},
                           option if template == "choice" else hinted(HOLD_HINTS, HOLD_HINTS)]
         elif name == "recommended":
@@ -2237,6 +2246,16 @@ def form_problems(template, form, in_parts):
                 if "then" not in option and not {("options", index), ("options", index, "then")} & named]
     if any(LETTERED.match(option.get("text", "")) for option in form.get("options", [])):
         out.append("write each option without its letter; the card letters them (a), (b) in order")
+    for index, option in enumerate(form.get("options", [])):
+        grant = option.get("grant", {})
+        target, until = grant.get("target"), grant.get("until")
+        if target and not re.search(rf"(?:^|[\s`'\"“‘(]){re.escape(target)}(?=[`'\"”’),.;:!?]*(?:\s|$))", option.get("text", "")):
+            out.append(f"options[{index}].grant.target is {target}, which the option's text does not name; say in text "
+                       "what is allowed and on what")
+        if until and parse_moment(until) <= datetime.now(timezone.utc):
+            out.append(f"options[{index}].grant.until has passed; give a later time or leave it out")
+        if not {"action", "target"} <= grant.keys():  # named above; the rest of the form can still be checked
+            option.pop("grant", None)
     if len(flags) > 1:
         out.append(" and ".join(f"options[{index}]" for index in flags) + f" are {'both' if len(flags) == 2 else 'all'} "
                    "recommended; flag one, or none with no_recommendation")

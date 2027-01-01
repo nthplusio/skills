@@ -2159,7 +2159,7 @@ class AmpOriginals(RequestFixture):
         self.refused("record", "--kind", "directive", "--source-ref", "M-original", "--principal", "owner",
                      "--text", words, *self.writer())
         route = ("route", "--role", "lead", "--request", key, "--reason", "One worker", "--disposition")
-        for action in ("record-ruling", "approve", "merge", "push", "publish", "archive"):
+        for action in ("record-ruling", "approve", "merge", "push", "open-pr", "publish", "archive"):
             self.refused(*route, "lead", "--lead-action", action, *self.writer())
         self.plan({**self.research, "request": key}, self.review, rootSlug="one", repoUrl=None,
                   baseBranch=None, acceptanceCriteria=["Do not invent a date"])

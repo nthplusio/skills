@@ -36,7 +36,7 @@ Read this only when the lead runs in Claude Code. When a tool's own description 
 
 Leave `ORCHESTRATE_OBSERVATIONS` unset. The recorder reads the lead's own session file and accepts only a message that a person typed there, including one typed while you were busy. Run `python3 -B <skill>/scripts/intake.py claude-sources <workspace>` to list the IDs, times and kinds without the text. Pass `id` as `--source-ref` and `author`, always `local-user`, as `--principal`.
 
-The whole message must be one of these forms. Anything else is listed as `request` and approves nothing. When you need a control, fill in the IDs, show the owner the exact line and ask them to type it alone:
+The whole message must be one of these forms. Anything else is listed as `request` and approves nothing. For a permission, first try a [card the owner answers by letter](lifecycle.md#verify-the-original-message-or-rule). For any other control, fill in the IDs, show the owner the exact line and ask them to type it alone:
 
 ```text
 Allow <action> on <target> for goal <goal-id> [run <workspace-name>] [to <recipient>] [until <ISO-time-with-offset>]

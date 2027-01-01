@@ -98,7 +98,7 @@ A handoff the recorder cannot read waits for a resend and costs no launch: the l
 
 ## Verifier brief and handoff
 
-A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
+A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the full commit to check, and these rules:
 
 - Run the code. Reading the diff is not a check.
 - Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
@@ -116,7 +116,7 @@ Do not tell a verifier what you expect it to find. Its handoff:
 live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
 
 ## Target
-`<task name>` at `<branch or commit>`
+`<task name>` at `<full commit>`
 
 ## What I ran
 - <command or step> -> <what happened>
@@ -130,11 +130,11 @@ Findings: <JSON array>
 - <flaky tests, nearby problems, suggested follow-ups>
 ```
 
-`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A final check's `## Target` names the integration branch and the commit, as `<integration branch> at <full commit>`: the brief gives that commit, and the verifier writes it back. In a Git repository the recorder keeps the commit and reads the pass as a pass for that commit only; a pass naming none, or naming another, is not taken (see [integration.md](integration.md)). A final check's `## Target` branch is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
+`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A [stacked merge](integration.md#merge-a-stacked-branch) rests only on the full commit after it. A final check's `## Target` names the integration branch and the commit, as `<integration branch> at <full commit>`: the brief gives that commit, and the verifier writes it back. In a Git repository the recorder keeps the commit and reads the pass as a pass for that commit only; a pass naming none, or naming another, is not taken (see [integration.md](integration.md)). A final check's `## Target` branch is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
 
 ## Second-level lead
 
-Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2`, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
+Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2 --parent-run <your run's workspace>` once you recorded its dispatch, and holds your authority only while you do, your goal is open and unpaused, and its task stays with it, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
 
 ## Follow-up after a failed check
 

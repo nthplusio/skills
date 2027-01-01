@@ -139,6 +139,44 @@ class Checks(FormsTest):
                 self.assertIn(f" {reason if version == 7 else reason.capitalize()}\n", self.card("D3"))
                 self.assertNotIn("would refuse", self.ok("check").out)
 
+    def test_an_option_carries_only_a_grant_its_own_text_names(self):
+        self.start(8)
+
+        def form(text="Push release/2 to the shared remote.", **grant):
+            return {**FILLED["approval"], "options": [
+                {"text": text, "grant": {"action": "push", "target": "release/2", **grant}}, {"text": "Hold."}]}
+
+        for changed, why in ((form(action="deploy"), "options[0].grant.action must be one of"),
+                             (form(action="*"), "options[0].grant.action must be one of"),
+                             (form(action="transfer"), "options[0].grant.action must be one of"),
+                             (form(recipient="lead-2"), "options[0].grant.recipient is not a known field"),
+                             (form(target=""), "options[0].grant.target is required"),
+                             (form(target="release/2 main"), "options[0].grant.target must be one name"),
+                             (form(target="main"), "options[0].grant.target is main"),
+                             (form(target="*", text="Push * now."), "options[0].grant.target must be one name"),
+                             (form(target="release/*", text="Push release/* now."), "options[0].grant.target must be one name"),
+                             (form(target="release/?", text="Push release/? now."), "options[0].grant.target must be one name"),
+                             (form(target="release"), "options[0].grant.target is release"),
+                             (form(target="release/2", text="Push release/2.1 now."), "options[0].grant.target is release/2"),
+                             (form(until="tomorrow"), "options[0].grant.until must be a time"),
+                             (form(until="2026-01-01T00:00:00Z"), "options[0].grant.until has passed")):
+            with self.subTest(changed["options"][0]):
+                before = self.ledger.with_suffix("").stat().st_mtime_ns
+                self.refused(self.submit(changed), why)
+                self.assertEqual(self.ledger.with_suffix("").stat().st_mtime_ns, before)
+        plain = self.saved(form())
+        self.assertIn("(a) Push release/2 to the shared remote. Allows push on `release/2` until you revoke it.\n", self.card(plain))
+        dated = self.saved(form(text='Push "release/2".', until="2999-01-01T00:00:00Z"))
+        self.assertIn("Allows push on `release/2` until 2999-01-01T00:00:00Z.\n", self.card(dated))
+        self.assertEqual(json.loads(self.ok("new", "--from", dated).out)["options"][0]["grant"],
+                         {"action": "push", "target": "release/2", "until": "2999-01-01T00:00:00Z"})
+
+    def test_a_version_7_ledger_takes_no_grant(self):
+        self.start(7)
+        form = {**FILLED["approval"], "options": [{"text": "Delete old.", "grant": {"action": "delete", "target": "old"}},
+                                                  {"text": "Hold."}]}
+        self.refused(self.submit(form), "no place for grant; run migrate first")
+
     def test_letters_are_refused_only_where_they_can_mean_an_option(self):
         self.start(8)
         for text, named in (("Take option b.", True), ("D4b settled it.", True), ("Then (C) follows.", True),

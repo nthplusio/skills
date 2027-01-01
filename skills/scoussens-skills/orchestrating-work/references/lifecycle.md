@@ -91,14 +91,16 @@ The attempt’s `reservation.deviation` compares the plan with the observed star
 
 ## Verify the original message or rule
 
-Record each permission the owner gives, with the message it came from:
+Record each permission the owner gives beyond their kickoff answers, with the message it came from:
 
 ```
 run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --action archive --target T-abc \
   --source-channel owner-direct --authenticated --source-ref <link to the owner's message> [--until <ISO time>]
 ```
 
-Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
+Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `merge`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant and every spelling of a branch. Denying `push` also stops merges into it.
+
+**Let the owner give a permission by letter.** On an `approval` card, add `"grant": {"action": "push", "target": "release/2"}`, and `until` if it should end, to the option that allows it. Name one target, without a wildcard, in that option's text; the card prints exactly what the letter allows. When you record the verified answer with `reply-card` or `link-ruling`, it returns the `grant`, which covers the goal. This needs a version 8 ledger and a run that reads the owner's messages. Without either, and for `*`, a transfer, a revoke or a prohibition, ask for the typed line.
 
 Only the issuer can revoke a grant. For an owner prohibition, use `grant <workspace> --writer <you> --seen <token> --revoke <grant-id> --principal <owner> --source-channel owner-direct --authenticated --source-ref <release-message>`. A host rule cannot lift it.
 
@@ -118,7 +120,7 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
 ```
 
-**New effects:** check `next.storage.current`. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity.
+**New effects:** check `next.storage.current`. If it is not, run the command the hold names. It sets or saves the [store](recovery.md) and needs no approval. Then observe again.
 
 You can archive a worker this run dispatched once `reconcile` offers `archive`. Preserve its handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and plans with `"closeWorkers": false` require the owner's verified grant. Respect prohibitions and host restrictions even with a grant. Permission to archive does not authorize reassignment.
 
