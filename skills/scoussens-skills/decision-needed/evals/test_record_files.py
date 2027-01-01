@@ -453,6 +453,7 @@ class MergeAcrossLayouts(RecordsTest):
                 self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
                 self.assertEqual(self.add("Next?"), "D5")
 
+
     def migrate_merge(self):
         """Run what the refusal names up to its migrate --merge, and return what that one did."""
         said = self.run_cli("check")
@@ -481,6 +482,25 @@ class MergeAcrossLayouts(RecordsTest):
                 conflicted = self.files()
                 self.refused(self.migrate_merge(), "nothing was changed", "D2 is claimed", "merge again")
                 self.assertEqual(self.files(), conflicted)
+
+    def test_a_renumbered_card_the_owner_saw_is_named_to_tell_them(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+            self.add("More?")
+
+        def added():
+            self.add("Unseen?")
+            self.add("Seen?")
+            self.ok("shown", "D3", "--where", "reply 2")
+
+        self.merge(moved, added)
+        done = self.migrate_merge()
+        self.assertEqual(done.code, 0, done.err)
+        self.assertEqual(self.questions()["D5"], "Seen?")
+        told = done.out.partition("tell the owner")[2]
+        self.assertRegex(told, r"\bD3\b.*\bD5\b")
+        self.assertNotRegex(told, r"\bD2\b|\bD4\b")
 
 
 class Migrate(RecordsTest):

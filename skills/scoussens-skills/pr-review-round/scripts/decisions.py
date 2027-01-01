@@ -3410,6 +3410,7 @@ def merge_layouts(path, files):
             if kept:
                 moved[entry["id"]], free = f"D{free}", free + 1
             new.append(entry)
+    seen = [entry["id"] for entry in new if entry["shown"] and entry["id"] in moved]
 
     def now(ident):
         return moved.get(ident, ident)
@@ -3434,7 +3435,8 @@ def merge_layouts(path, files):
     ledger["nextId"] = free
     save(path, ledger)
     print(f"{path}: added {', '.join(entry['id'] for entry in new) or 'nothing'}"
-          + "".join(f"; {new_id} was {old} in the file, so rename its notes file" for old, new_id in moved.items()))
+          + "".join(f"; {new_id} was {old} in the file, so rename its notes file" for old, new_id in moved.items())
+          + "".join(f"; tell the owner that {old}, as they saw it, is now {moved[old]}" for old in seen))
     for ident, entry in differs.items():
         if fields := [key for key, value in entry.items() if here[ident].get(key) != value]:
             print(f"note: the file reads otherwise for {ident} ({', '.join(fields)}) and the record is kept; record "
