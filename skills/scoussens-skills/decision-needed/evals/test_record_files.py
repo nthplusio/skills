@@ -578,6 +578,54 @@ class AfterAMerge(RecordsTest):
         self.assertIn("already", self.ok("renumber", "D5").out)
         self.refused(self.run_cli("renumber", "D9"), "D9.json")
 
+    def twice(self, question, dispute=True):
+        """On a branch: add an ask, which is D2 there, answer it and, to dispute it, give a second owner answer."""
+        self.add(question)
+        self.ok("shown", "D2", "--where", "reply 1")
+        self.ok("answer", "D2", "--ruling", "D2a")
+        if dispute:
+            self.refused(self.run_cli("answer", "D2", "--source", "owner", "--where", "message 2", "--ruling", "D2b"),
+                         "conflict recorded")
+
+    def misnamed(self, ours, theirs):
+        """Merge two branches that each added D2, keep ours as D2 and save theirs as D3.json, still numbered D2."""
+        self.merge(ours, theirs)
+        self.git("checkout", "--ours", "decisions/D2.json")
+        (self.folder / "D3.json").write_text(self.git("show", ":3:./decisions/D2.json"))
+
+    def disputed(self):
+        return [entry["id"] for entry in json.loads(self.ok("list", "--json").out) if entry.get("conflict")]
+
+    def test_renumber_moves_a_second_answer_with_the_decision_it_disputes(self):
+        self.misnamed(lambda: self.add("Ours?"), lambda: self.twice("Theirs?"))
+        self.assertIn("D2.conflict.json is now D3.conflict.json", self.ok("renumber", "D3").out)
+        self.ok("check")
+        self.assertEqual(self.disputed(), ["D3"])
+        self.assertFalse((self.folder / "D2.conflict.json").exists())
+
+    def test_renumber_leaves_a_second_answer_to_the_decision_that_keeps_the_number(self):
+        self.misnamed(lambda: self.twice("Ours?"), lambda: self.add("Theirs?"))
+        self.ok("renumber", "D3")
+        self.assertEqual(self.disputed(), ["D2"])
+        self.assertFalse((self.folder / "D3.conflict.json").exists())
+
+    def test_renumber_refuses_when_two_answered_asks_could_own_the_second_answer(self):
+        self.misnamed(lambda: self.twice("Ours?", dispute=False), lambda: self.twice("Theirs?"))
+        before = self.everything()
+        self.refused(self.run_cli("renumber", "D3"), "nothing was changed", "D2.conflict.json",
+                     "rename it D3.conflict.json")
+        self.assertEqual(self.everything(), before)
+        (self.folder / "D2.conflict.json").rename(self.folder / "D3.conflict.json")  # as the refusal says
+        self.ok("renumber", "D3")
+        self.assertEqual(self.disputed(), ["D3"])
+
+    def test_renumber_refuses_when_a_file_has_the_second_answers_new_name(self):
+        self.misnamed(lambda: self.add("Ours?"), lambda: self.twice("Theirs?"))
+        (self.folder / "D3.conflict.json").write_text("{}")
+        before = self.everything()
+        self.refused(self.run_cli("renumber", "D3"), "nothing was changed", "D3.conflict.json", "in the way")
+        self.assertEqual(self.everything(), before)
+
     def test_both_branches_replaced_an_ask_they_added(self):
         def branch(name):
             self.add(f"{name}?")
@@ -691,13 +739,53 @@ class MergeAcrossLayouts(RecordsTest):
         self.merge_as_told(said)
         self.assertEqual(sorted(self.questions().values()), ["Added?", "More?", "Moved?", "Shared?"])
 
-    def migrate_merge(self):
-        """Run what the refusal names up to its migrate --merge, and return what that one did."""
+    def merge_command(self):
+        """Run what the refusal names up to its migrate --merge, and return that command's arguments."""
         said = self.run_cli("check")
         *steps, merge = said.err.partition("Run ")[2].partition(", then ")[0].split(" && ")
         for step in steps:
             self.shell(step)
-        return self.run_cli(*shlex.split(merge)[1:], ledger=False)
+        return shlex.split(merge)[1:]
+
+    def migrate_merge(self):
+        """Run what the refusal names up to its migrate --merge, and return what that one did."""
+        return self.run_cli(*self.merge_command(), ledger=False)
+
+    def second_answers(self, ours_answered):
+        """Merge a version 8 branch that added D2 with a version 7 branch whose D2 has two owner answers."""
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+            if ours_answered:
+                self.ok("shown", "D2", "--where", "reply 2")
+                self.ok("answer", "D2", "--ruling", "D2a")
+
+        def added():
+            AfterAMerge.twice(self, "Added?")
+
+        self.merge(moved, added)
+
+    disputed = AfterAMerge.disputed
+
+    def test_migrate_merge_moves_a_second_answer_with_the_decision_it_renumbers(self):
+        self.second_answers(ours_answered=False)
+        done = self.migrate_merge()
+        self.assertEqual(done.code, 0, done.err)
+        self.assertIn("D2.conflict.json is now D3.conflict.json", done.out)
+        self.assertEqual(self.questions()["D3"], "Added?")
+        self.assertEqual(self.disputed(), ["D3"])
+        self.assertFalse((self.folder / "D2.conflict.json").exists())
+
+    def test_migrate_merge_refuses_when_two_answered_asks_could_own_the_second_answer(self):
+        self.second_answers(ours_answered=True)
+        command = self.merge_command()
+        before = self.everything()
+        self.refused(self.run_cli(*command, ledger=False), "nothing was changed", "D2.conflict.json",
+                     "rename it D3.conflict.json")
+        self.assertEqual(self.everything(), before)
+        (self.folder / "D2.conflict.json").rename(self.folder / "D3.conflict.json")  # as the refusal says
+        self.assertEqual(self.run_cli(*command, ledger=False).code, 0)
+        self.assertEqual(self.disputed(), ["D3"])
 
     def test_a_claimed_card_on_either_side_holds_the_merge(self):
         def claim(question, claimed, migrating):

@@ -511,8 +511,8 @@ class OneHome(Scratch):
         shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__", "evals"))
         copy = skill / "scripts" / "decisions.py"
         copy.write_text(copy.read_text(encoding="utf-8").replace(
-            "    path = Path(path)\n    ledger = stored(path)",
-            "    raise Refusal('read by the sibling copy')\n    path = Path(path)\n    ledger = stored(path)",
+            "    path = Path(path)\n    ledger = stored(path, settings)",
+            "    raise Refusal('read by the sibling copy')\n    path = Path(path)\n    ledger = stored(path, settings)",
             1), encoding="utf-8")
         done = run(skill / "scripts" / "record.py", "check", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp,
                    check=False)
