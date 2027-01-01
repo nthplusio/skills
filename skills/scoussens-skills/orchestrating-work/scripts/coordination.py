@@ -262,11 +262,12 @@ def evaluate(snapshot, now):
                 need("unverified-worker", row["name"], "the monitor needs the active mechanical seat and a report route",
                      "Check the monitor's effective seat and route. Reconcile the existing monitor before replacement.",
                      kind="unverified-worker")
-            elif (not seen or seen["state"] != "working" or not 0 <= age < watch["minutes"]
+            elif (not seen or seen["state"] not in ("working", "scheduled") or not 0 <= age < watch["minutes"]
                   or seen.get("note") != watch["receipt"] or out["monitoring"].get("paused")):
                 need("unverified-wake", row["name"], "the monitor has not confirmed the current watch list recently",
                      "Check monitoring authority. Send collection.watch to the monitor on change. Confirm its receipt "
-                     f"and live state, then inspect --task monitor --state working --note {watch['receipt']}.",
+                     f"and live state, then inspect --task monitor --state <scheduled|working> --note {watch['receipt']}. "
+                     "Use scheduled when it ended its turn with its next check set.",
                      watch, kind="unverified-wake")
             else:
                 watch["confirmedAt"] = seen["at"]
