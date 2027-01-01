@@ -571,6 +571,26 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     return "\n".join(out)
 
 
+def assigned(text):
+    """A digest of what a brief says from the run's goal to its working rules: the goal, the task, its boundaries and
+    its criteria. Neither how to report, where to save the brief nor another task's new criteria changes it."""
+    found = re.search(r"^## The run's goal.*?(?=^## Working rules$)", text, re.M | re.S)
+    return found and sha(re.sub(rf"^({re.escape(MARKER)} \S+) \(criteria \S+$", r"\1", found[0], flags=re.M))
+
+
+def current_assignment(run, name, issued):
+    """assigned() of the brief the current plan gives name, with the decisions and candidate the issued one named. A
+    final check answers to every criterion, so its block must also be the one it was issued, as at dispatch."""
+    record = {**run.quality, "briefs": {**run.quality["briefs"], name: issued}}
+    _, task = task_scopes(run.plan, name)
+    if (task["type"] == "verifier" and not task.get("verifies")
+            and sha(block(record, run.plan, run.ledger, name)) != issued.get("criteria")):
+        return None
+    excludes = (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ())
+    return assigned(brief_text(record, run.plan, run.ledger, run.meta, run.rows, name, None, "",
+                               issued.get("candidate", {}).get("commit"), excludes))
+
+
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
     expected = block(record, plan, ledger, name, brief)

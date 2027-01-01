@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import sys
 
-from test_acceptance import GoalRuns, WORKER
+from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
 from test_run import DECISIONS, SKILL, SONNET, ago, task
 import test_operations
@@ -375,13 +375,79 @@ class Capacity(GoalRuns):
         worker = {**WORKER, "handle": "T-old", "title": retired["title"], "state": "working", "archived": False,
                   "routes": ["transfer"], "collect": ["report"]}
         test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
-        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
-        self.refused(*bind)
-        self.plan(self.research, other)
-        self.ok("sync", seen=False)
-        self.ok(*bind)
+        self.ok("reserve", "--task", "dates", "--reuse", "T-old")  # only the other task's entry has changed
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                 "--collect", "report")
+
+    def late_worker(self, **entry):
+        """dates, briefed under the first plan and listed working under that title with no reserve, then a second plan
+        that adds a finished task the first one lacks, and a third. entry is what dates holds from the start."""
+        dates = {**self.research, "pathsAllowed": ["dates/**"], **entry}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
+                 "acceptance": ["Lists both sources"]}
+        self.start(dates, other, acceptanceCriteria=["Do not invent a date"])
+        self.enter()
+        self.inventory()
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", "dates", "--report", "Save the handoff and message me.").stdout)
+        captured = ago(0)
+
+        def sync(changed=dates, *added, goal="Compare all dates"):
+            write(changed, *added, goal=goal)
+            return self.run_cli("sync", seen=False)
+
+        def write(changed=dates, *added, goal="Compare all dates"):
+            self.plan(changed, {**other, "scopedGoal": goal}, notes, *added, acceptanceCriteria=["Do not invent a date"])
+
+        self.assertEqual(sync(goal="Compare more dates").returncode, 0)
+        self.quality("freeze").check_returncode()
+        self.attempt("notes")
+        worker = {**WORKER, "handle": "T-old", "title": self.retired("dates")[0]["title"], "state": "working",
+                  "archived": False, "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        return sync, write, worker, brief, captured
+
+    def test_an_unbound_title_binds_under_a_later_plan_and_sync_takes_edits_again(self):
+        sync, write, worker, brief, captured = self.late_worker()
+        self.assertEqual(sync().returncode, 0)
+        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
+        self.inventory(worker)
+        self.assertIn("observe --inbox T-old", self.refused(*bind))
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        more = {**self.research, "name": "more", "seatReason": "Add one task", "acceptance": ["Adds one"]}
+        added = {**self.research, "pathsAllowed": ["dates/**"]}, more
+        self.assertIn("reconcile reservations", sync(*added).stderr)
+        write()  # back to the plan the run still holds
+        self.assertIn("--reuse T-old", self.refused("reserve", "--task", "dates", "--reuse", "T-other"))  # never seen
+        self.assertIn("Do not send", self.ok(*bind)["next"])
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "report")
+        attempt, = self.row("dates")["history"]
+        self.assertEqual(lifecycle.moment(attempt["startedAt"]), lifecycle.moment(captured))
+        self.observe()
+        report = self.root / "report.md"
+        report.write_text(HANDOFF)
+        self.ok("complete", "--task", "dates", "--result", "finished", "--attempt", 1, "--handle-id", "T-old",
+                "--handoff", report)
+        done = sync(*added)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.row("dates")["status"], self.row("notes")["status"]), ("handed-off", "handed-off"))
+
+    def test_an_unbound_title_does_not_bind_once_a_term_it_was_bound_with_differs(self):
+        changes = {"seat, model": {"seat": "mechanical"}, "proof limits": {"fit": {**FIT, "proves": ["R1", "R2"]}},
+                   "paths": {"pathsAllowed": ["moved/**"]}, "issued brief": {"scopedGoal": "Reconcile the two places"}}
+        for term, change in changes.items():
+            with self.subTest(term=term):
+                self.setUp()
+                entry = {"fit": FIT} if "fit" in change else {}
+                sync, _, worker, brief, captured = self.late_worker(**entry)
+                done = sync({**self.research, "pathsAllowed": ["dates/**"], **entry, **change})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured,
+                                           **({"environments": [{**ENV, "proves": ["R1", "R2"]}]} if entry else {}))
+                refusal = self.refused("reserve", "--task", "dates", "--reuse", "T-old")
+                self.assertIn(f"original {term}", refusal)
+                self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
 
     def test_a_seat_model_that_moved_does_not_rerun_a_task_a_plan_only_left_out(self):
         notes = {**self.research, "name": "notes", "seatReason": "Record what was compared"}

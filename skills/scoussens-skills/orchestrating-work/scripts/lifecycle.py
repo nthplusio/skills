@@ -786,8 +786,12 @@ def reservation_state(data, index, task, reserved, seated, at, known, fit):
             if first:
                 proof["startedAt"] = first["at"]
             for when, inbox in index.inboxes.get(handle, []):
-                if when >= moment(proof["startedAt"]) and state.setdefault("inbox", inbox)["brief"] != inbox["brief"]:
+                if when < moment(proof["startedAt"]):
+                    continue
+                if (kept := state.setdefault("inbox", inbox))["brief"] != inbox["brief"]:
                     state["conflict"] = True
+                else:  # an older release observed the same copy without reading what it assigns
+                    state["inbox"] = {**inbox, **kept}
     if not (settled or handles or len(matches) > 1 or matches and not seated):
         return state
     source = claim["id"] if settled else proof["observation"] if proof else title
