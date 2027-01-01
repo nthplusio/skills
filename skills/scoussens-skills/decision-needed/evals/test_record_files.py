@@ -43,6 +43,10 @@ class RecordsTest(base.CliTest):
     def files(self):
         return {"decisions.json": self.ledger.read_bytes(), **self.records()}
 
+    def everything(self):
+        return {str(file.relative_to(self.ledger.parent)): file.read_bytes()
+                for file in self.ledger.parent.rglob("*") if file.is_file()}
+
     def lay_out(self):
         DECISIONS.lay_out(self.ledger, DECISIONS.load(self.ledger))
 
@@ -312,10 +316,6 @@ class StoppedMigration(RecordsTest):
         self.refused(self.run_cli("migrate"), "cannot be written")
         blocked.rmdir()
 
-    def everything(self):
-        return {str(file.relative_to(self.ledger.parent)): file.read_bytes()
-                for file in self.ledger.parent.rglob("*") if file.is_file()}
-
     def test_nothing_saves_until_migrate_is_repeated(self):
         form = json.dumps(self.form("New?")).encode("utf-8")
         answer = ("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", "reply 2")
@@ -566,14 +566,34 @@ class MergeAcrossLayouts(RecordsTest):
 
         self.merge(moved, lambda: self.add("Added?"))
         self.git("checkout", "--theirs", "decisions.json")
-        said = self.run_cli("link", "Archive", "https://example.test/a")
-        self.refused(said, "nothing was saved", "migrate --merge")
+        self.refused(self.run_cli("link", "Archive", "https://example.test/a"), "nothing was saved", "migrate --merge")
+        before = self.everything()
+        said = self.run_cli("migrate")
+        self.refused(said, "nothing was migrated", "D1.json", "migrate --merge")
+        self.assertEqual(self.everything(), before)
+        self.merge_as_told(said)
+        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Added?"})
+        self.assertEqual(DECISIONS.load(self.ledger)["entries"][0]["ruling"]["text"], "D1a")
+
+    def merge_as_told(self, said):
+        """Copy the migrated branch's settings where a refusal says to, and run the migrate --merge it names."""
         copy_to, command = re.search(r"to (\S+), then run decisions\.py (migrate --merge .*?), and", said.err).groups()
         Path(copy_to).write_text(self.git("show", "HEAD:./decisions.json"), encoding="utf-8")
         self.assertEqual(self.run_cli(*shlex.split(command), ledger=False).code, 0)
         self.ok("check")
-        self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Added?"})
-        self.assertEqual(DECISIONS.load(self.ledger)["entries"][0]["status"], "answered")
+
+    def test_migrate_keeps_a_decision_only_the_migrated_branch_added(self):
+        def moved():
+            self.ok("migrate")
+            self.add("Moved?")
+            self.add("More?")
+
+        self.merge(moved, lambda: self.add("Added?"))
+        self.git("checkout", "--theirs", "decisions.json")
+        said = self.run_cli("migrate")
+        self.refused(said, "nothing was migrated", "D2.json", "D3.json", "migrate --merge")
+        self.merge_as_told(said)
+        self.assertEqual(sorted(self.questions().values()), ["Added?", "More?", "Moved?", "Shared?"])
 
     def migrate_merge(self):
         """Run what the refusal names up to its migrate --merge, and return what that one did."""
