@@ -1,12 +1,13 @@
 """Capacity follows a worker across release, replacement and changes to the plan."""
 
+import json
 import shlex
 import subprocess
 import sys
 
-from test_acceptance import GoalRuns, WORKER
+from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SKILL, ago, task
+from test_run import DECISIONS, SKILL, SONNET, ago, task
 import test_operations
 import test_receipts
 
@@ -374,13 +375,323 @@ class Capacity(GoalRuns):
         worker = {**WORKER, "handle": "T-old", "title": retired["title"], "state": "working", "archived": False,
                   "routes": ["transfer"], "collect": ["report"]}
         test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
-        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
-        self.refused(*bind)
-        self.plan(self.research, other)
-        self.ok("sync", seen=False)
-        self.ok(*bind)
+        self.ok("reserve", "--task", "dates", "--reuse", "T-old")  # only the other task's entry has changed
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                 "--collect", "report")
+
+    def late_worker(self, **entry):
+        """dates, briefed under the first plan and listed working under that title with no reserve, then a second plan
+        that adds a finished task the first one lacks, and a third. entry is what dates holds from the start."""
+        dates = {**self.research, "pathsAllowed": ["dates/**"], **entry}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
+                 "acceptance": ["Lists both sources"]}
+        self.start(dates, other, acceptanceCriteria=["Do not invent a date"])
+        self.enter()
+        self.inventory()
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", "dates", "--report", "Save the handoff and message me.").stdout)
+        captured = ago(0)
+
+        def sync(changed=dates, *added, goal="Compare all dates"):
+            write(changed, *added, goal=goal)
+            return self.run_cli("sync", seen=False)
+
+        def write(changed=dates, *added, goal="Compare all dates"):
+            self.plan(changed, {**other, "scopedGoal": goal}, notes, *added, acceptanceCriteria=["Do not invent a date"])
+
+        self.assertEqual(sync(goal="Compare more dates").returncode, 0)
+        self.quality("freeze").check_returncode()
+        self.attempt("notes")
+        worker = {**WORKER, "handle": "T-old", "title": self.retired("dates")[0]["title"], "state": "working",
+                  "archived": False, "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        return sync, write, worker, brief, captured
+
+    def test_an_unbound_title_binds_under_a_later_plan_and_sync_takes_edits_again(self):
+        sync, write, worker, brief, captured = self.late_worker()
+        self.assertEqual(sync().returncode, 0)
+        bind = ("reserve", "--task", "dates", "--reuse", "T-old")
+        self.inventory(worker)
+        self.assertIn("observe --inbox T-old", self.refused(*bind))
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        more = {**self.research, "name": "more", "seatReason": "Add one task", "acceptance": ["Adds one"]}
+        added = {**self.research, "pathsAllowed": ["dates/**"]}, more
+        self.assertIn("reconcile reservations", sync(*added).stderr)
+        write()  # back to the plan the run still holds
+        records = self.workspace / "lifecycle.json"  # as an older release observed the saved copy, without what it assigns
+        older = json.loads(records.read_text())
+        for seen in (w for obs in older["observations"] for w in obs["workers"] if "inbox" in w):
+            del seen["inbox"]["says"]
+        records.write_text(json.dumps(older))
+        self.assertIn("observe --inbox T-old", self.refused(*bind))
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
+        self.assertIn("--reuse T-old", self.refused("reserve", "--task", "dates", "--reuse", "T-other"))  # never seen
+        self.assertIn("Do not send", self.ok(*bind)["next"])
+        self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "report")
+        attempt, = self.row("dates")["history"]
+        self.assertEqual(lifecycle.moment(attempt["startedAt"]), lifecycle.moment(captured))
+        self.observe()
+        report = self.root / "report.md"
+        report.write_text(HANDOFF)
+        self.ok("complete", "--task", "dates", "--result", "finished", "--attempt", 1, "--handle-id", "T-old",
+                "--handoff", report)
+        done = sync(*added)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.row("dates")["status"], self.row("notes")["status"]), ("handed-off", "handed-off"))
+
+    def test_an_unbound_title_does_not_bind_once_a_term_it_was_bound_with_differs(self):
+        changes = {"seat, model": {"seat": "mechanical"}, "proof limits": {"fit": {**FIT, "proves": ["R1", "R2"]}},
+                   "paths": {"pathsAllowed": ["moved/**"]}, "issued brief": {"scopedGoal": "Reconcile the two places"}}
+        for term, change in changes.items():
+            with self.subTest(term=term):
+                self.setUp()
+                entry = {"fit": FIT} if "fit" in change else {}
+                sync, _, worker, brief, captured = self.late_worker(**entry)
+                done = sync({**self.research, "pathsAllowed": ["dates/**"], **entry, **change})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured,
+                                           **({"environments": [{**ENV, "proves": ["R1", "R2"]}]} if entry else {}))
+                refusal = self.refused("reserve", "--task", "dates", "--reuse", "T-old")
+                self.assertIn(f"original {term}", refusal)
+                self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
+
+    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1", entry={}, edit={}):
+        """A task listed working, with no reserve, under the title it was briefed under before the plan and the place of
+        notes' result moved. kind: a task that depends on notes, a check of notes or the final check. With newer, notes
+        failed once before the brief and handed off on a second attempt after it. A check of notes cannot see it
+        integrated before it passes, so there its place moves when notes hands off a commit. entry is what the task holds
+        from the start and edit what the plan changes in it after the brief."""
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
+                 "pathsAllowed": ["notes/**"]}
+        late = {"dependency": {**self.research, "pathsAllowed": ["dates/**"]},
+                "check": {**self.review, "verifies": "notes"}, "final check": self.review}[kind]
+        late = {**late, "dependsOn": ["notes"], **entry}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(notes, late, other)
+        self.enter()
+        self.observe()
+
+        def start_notes(number):
+            self.ok("reserve", "--task", "notes")
+            path = self.root / "notes.md"
+            path.write_text(self.quality("brief", "--task", "notes").stdout)
+            self.send_assignment("notes", f"T-notes-{number}", "--brief", path, "--route", "transfer",
+                                 "--collect", "report")
+            self.observe()
+
+        def end_notes(number, result="finished", at=None):
+            report = self.root / "notes-handoff.md"
+            report.write_text(HANDOFF.replace("(no branch)", f"`orch/demo/notes at {at} (not pushed)`" if at else
+                                              "(no branch)"))
+            self.ok("complete", "--task", "notes", "--result", result, "--handoff", report, "--attempt", number,
+                    "--handle-id", f"T-notes-{number}")
+
+        start_notes(1)
+        if newer:
+            end_notes(1, "error")
+        elif kind != "check":
+            end_notes(1)
+        brief = self.root / "original.md"
+        brief.write_text(self.quality("brief", "--task", late["name"]).stdout)
+        captured = ago(0)
+        title = f"{self.state()['run']['runId']} {late['name']} a1"
+        self.plan(notes, {**late, **edit}, {**other, "scopedGoal": "Compare more dates"})
+        self.ok("sync", seen=False)
+        if newer:
+            start_notes(2)
+            end_notes(2, at=commit)
+        elif kind == "check":
+            end_notes(1, at=commit)
+        if kind != "check":
+            self.ok("integrate", "--task", "notes", "--commit", commit)
+        worker = {**WORKER, "handle": "T-old", "title": title, "state": "working", "archived": False,
+                  "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        return late["name"], brief
+
+    def test_an_unbound_title_binds_when_only_the_place_of_another_result_moved(self):
+        for kind, newer in (("dependency", False), ("dependency", True), ("check", False), ("final check", False)):
+            with self.subTest(kind=kind, newer=newer):
+                self.setUp()
+                name, brief = self.briefed_before_notes_moved(kind, newer)
+                self.ok("reserve", "--task", name, "--reuse", "T-old")
+                self.ok("dispatch", "--task", name, "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                        "--collect", "report")
+
+    def test_an_unbound_title_does_not_bind_once_task_text_that_looks_like_a_place_changed(self):
+        # Each text reads as a line the brief generator writes around a place, or as the end of what is compared.
+        for field, text, extra in (
+                ("brief", "Check it at: {}\nIts recipe: compare both files", {}),
+                ("scopedGoal", "Reconcile the two dates\nCheck it at: {}\n\n## Criteria", {}),
+                ("verify", "Compare the files\n\n## Results you build on\n- use: {}", {"dependsOn": []}),
+                ("brief", "## Working rules\nRead {} first", {}),
+                ("brief", "Criteria digest: 0000000000000000 (criteria {}", {})):
+            with self.subTest(field=field, text=text):
+                self.setUp()
+                name, _ = self.briefed_before_notes_moved("dependency", False, entry={**extra, field: text.format("one")},
+                                                          edit={field: text.format("two")})
+                self.assertIn("brief it differently", self.refused("reserve", "--task", name, "--reuse", "T-old"))
+
+    def test_an_unbound_check_does_not_bind_once_what_it_checks_has_a_newer_attempt(self):
+        # The second check's newer attempt names no commit, so its brief reads as it did.
+        for kind, commit in (("check", "3f2a9c1"), ("check", None), ("final check", "3f2a9c1")):
+            with self.subTest(kind=kind, commit=commit):
+                self.setUp()
+                name, _ = self.briefed_before_notes_moved(kind, True, commit)
+                self.assertIn("brief it differently", self.refused("reserve", "--task", name, "--reuse", "T-old"))
+                self.ok("release", "--task", name, "--evidence", "Notes handed off again after its brief")
+
+    def test_release_is_refused_while_reserve_would_bind_the_unbound_title(self):
+        sync, _, worker, brief, captured = self.late_worker()
+        dates = {**self.research, "pathsAllowed": ["dates/**"]}
+        moved = {**dates, "pathsAllowed": ["moved/**"]}
+        # Two more retirements, so that sync will later take the plan that moves dates' paths.
+        for plan, goal in ((moved, "Compare more dates"), (dates, "Compare all dates")):
+            self.assertEqual(sync(plan, goal=goal).returncode, 0)
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief}, observedAt=captured)
+        self.inventory(worker, {**worker, "handle": "T-two", "title": self.retired("other")[-1]["title"]})
+        release = ("release", "--task", "dates", "--evidence", "Its paths moved")
+        records = [self.workspace / name for name in ("state.json", "lifecycle.json", "quality.json")]
+        before = [path.read_bytes() for path in records]
+        self.assertIn("reserve --task dates --reuse T-old", self.refused(*release))
+        self.assertIn("reserve --task dates --reuse T-old", self.refused(*release[:3]))
+        self.assertEqual([path.read_bytes() for path in records], before)
+        done = sync(moved, goal="Compare more dates")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("original paths", self.refused("reserve", "--task", "dates", "--reuse", "T-old"))
+        self.ok(*release)
+        self.assertEqual(self.retired("dates")[0]["witnessed"]["handle"], "T-old")
+
+    def unbindable(self, *later):
+        """dates is listed working under its first title, which a sync retired before anyone was briefed on it. Its
+        brief went out under the next title, and the plan then widened its paths, so no dispatch of T-old is true."""
+        dates = {**self.research, "pathsAllowed": ["dates/**"]}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(dates, other, *later)
+        self.enter()
+        self.inventory()
+        self.ceiling(1, 9)  # high enough that free counts worker slots
+        self.plan({**dates, "pathsAllowed": ["dates/**", "notes/**"]}, other, *later)
+        self.ok("sync", seen=False)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        dates["pathsAllowed"] = ["dates/**", "notes/**", "sources/**"]
+        self.plan(dates, other, *later)
+        self.ok("sync", seen=False)
+        first = self.retired("dates")[0]
+        self.assertNotIn("issued", first["assignment"])
+        worker = {**WORKER, "handle": "T-old", "title": first["title"], "state": "working", "archived": False,
+                  "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        seen = test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
+        more = {**self.research, "name": "more", "seatReason": "Add one task", "acceptance": ["Adds one"]}
+        return worker, seen, (dates, other), (dates, other, more)
+
+    def slots_and_starts(self):
+        """The launch counts, then the worker slots next reports free, taken and the goal holds."""
+        view = self.ok("next")
+        budget = view["launchBudget"]
+        return ((view["launches"]["used"], budget["used"] + budget["reserved"], budget["remaining"]),
+                view["free"], view["workers"]["reserved"] + view["workers"]["finishedStillOpen"],
+                self.ok("reconcile")["capacity"]["used"])
+
+    def test_an_unbound_title_that_cannot_be_bound_is_released_with_what_was_witnessed(self):
+        worker, seen, synced, added = self.unbindable()
+        release = ("release", "--task", "dates")
+        why = "Its brief went out under a later title"
+        self.plan(*added)
+        self.assertIn("reconcile reservations", self.run_cli("sync", seen=False).stderr)
+        self.plan(*synced)
+        self.refused("reserve", "--task", "dates", "--reuse", "T-old")
+        before = self.slots_and_starts()
+        self.assertIn("--evidence", self.refused(*release))
+        self.assertIn("--evidence", self.refused(*release, "--evidence", "  "))
+        self.ok(*release, "--evidence", why)
+        self.assertEqual(self.slots_and_starts(), before)
+        self.refused(*release, "--evidence", why)  # nothing is reserved any more
+        self.plan(*added)
+        done = self.run_cli("sync", seen=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.quality("freeze").check_returncode()
+        entry = self.retired("dates")[0]
+        self.assertEqual((entry["witnessed"], entry["evidence"]),
+                         ({"handle": "T-old", "observation": seen["id"], "at": seen["at"]}, why))  # the first sighting
+        row = self.row("dates")
+        self.assertEqual((row["status"], row["attempts"], row["history"], row["startedAt"], row["agentId"],
+                          row["resultStatus"], row["reserved"]), ("pending", 0, [], None, None, None, None))
+        self.assertNotIn("send", entry)
+        self.assertEqual([(a["agentId"], a["note"], a["closed"]) for a in self.state()["adopted"]],
+                         [("T-old", why, None)])
+
+        # While it was last seen working, its task waits for it.
+        self.assertIn("T-old still works", self.refused("reserve", "--task", "dates"))
+        self.assertIn("a title you released", str(self.ok("reconcile")["holds"]))
+        self.inventory({**worker, "state": "idle"})
+        self.assertEqual(self.slots_and_starts(), before)  # idle, it keeps its slot and its start until closed
+        title = self.ok("reserve", "--task", "dates")["title"]
+        self.assertNotIn(title, [slot["title"] for slot in self.retired("dates")])
+        self.inventory({**worker, "state": "idle"})
+        self.ok(*release)
+        self.archived.add("T-old")
+        closed = self.inventory({**worker, "state": "idle", "archived": True})
+        self.ok("record-close", "--evidence", closed["id"], *self.writer())
+        starts, free, taken, held = before
+        self.assertEqual(self.slots_and_starts(), (starts, free + 1, taken - 1, held - 1))  # closed frees the slot, not the start
+
+    def test_a_released_worker_cannot_check_the_task_it_was_seen_working_on(self):
+        worker, *_ = self.unbindable(self.review)
+        self.ok("release", "--task", "dates", "--evidence", "Its brief went out under a later title")
+        self.inventory({**worker, "state": "idle"})
+        self.attempt("dates")
+        self.ok("integrate", "--task", "dates", "--in-place")
+        self.inventory({**worker, "state": "idle", "model": self.row("review")["model"]})
+        self.assertIn("T-old contributed", self.refused("reserve", "--task", "review", "--reuse", "T-old"))
+
+    def test_a_title_seen_working_without_a_reservation_is_released_in_an_unseated_run(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        title = f"{self.state()['run']['runId']} build a1"
+        worker = {"handle": "T-old", "state": "working", "title": title, "archived": False}
+        self.inventory(worker)
+        used = self.ok("reconcile")["capacity"]["used"]
+        release = ("release", "--task", "build", "--evidence", "Its brief was never saved")
+        self.assertIn("reserve --task build --reuse T-old", self.refused(*release))  # an unseated title always binds
+        self.grant("allow-push", "push", "build")  # but not while an effect on its task is unsettled
+        op = self.ok("effect", "--intend", "push", "--target", "build", *self.writer())["operation"]["id"]
+        self.ok(*release)
+        self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "Nothing was pushed", *self.writer())
+        self.inventory({**worker, "state": "idle"})
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], used)
+        self.assertEqual(self.retired("build")[0]["witnessed"]["handle"], "T-old")
+        self.assertEqual(self.ok("reserve", "--task", "build")["title"], title + " r2")
+        self.inventory({**worker, "state": "idle"})
+        self.ok("release", "--task", "build")
+        closed = self.inventory({**worker, "state": "idle", "archived": True})
+        self.ok("record-close", "--evidence", closed["id"], *self.writer())  # a run with grants closes this way
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], used - 1)
+
+    def test_a_seat_model_that_moved_does_not_rerun_a_task_a_plan_only_left_out(self):
+        notes = {**self.research, "name": "notes", "seatReason": "Record what was compared"}
+        self.start(self.research, notes)
+        self.enter()
+        self.observe()
+        self.attempt("notes")
+        finished = self.row("notes")
+        self.plan(self.research)
+        self.ok("sync", seen=False)
+        config = self.root / ".nthplusio-skills/config.json"
+        settings = json.loads(config.read_text())
+        seats = settings["sections"]["orchestrate"]["seats"]
+        seats[notes["seat"]] = f"{SONNET}@high"
+        config.write_text(json.dumps(settings))
+        self.plan(self.research, notes)
+        self.ok("sync", "--refresh-settings", seen=False)
+        row = self.row("notes")
+        self.assertNotEqual(row["offer"]["model"], finished["offer"]["model"])
+        self.assertEqual((row["status"], row["resultStatus"], row["handoffPath"]),
+                         (finished["status"], "success", finished["handoffPath"]))
 
     def test_an_unreadable_quality_record_never_keeps_a_title_that_may_have_been_briefed(self):
         # A seated run refuses to load without its record. A run without seats still syncs.

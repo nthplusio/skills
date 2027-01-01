@@ -8,11 +8,16 @@ import { runSkills } from './test-skills.mjs'
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const clean = () => git('status', '--porcelain') === ''
 const start = performance.now()
+// CI splits the work across jobs with --part; merge-verification.mjs joins the reports.
+const part = process.argv.find(arg => arg.startsWith('--part='))?.slice(7)
+const [, shard, shards] = part?.match(/^([1-9]\d*)\/([1-9]\d*)$/) ?? []
+if (part !== undefined && part !== 'rest' && !(Number(shard) <= Number(shards))) throw new Error(`Unknown part: ${part}`)
+if (part && process.argv.includes('--serial')) throw new Error('--part cannot run with --serial')
 const report = {
   commit: git('rev-parse', 'HEAD'), clean: clean(), startedAt: new Date().toISOString(),
   environment: { node: process.version, python: execFileSync('python3', ['-V'], { encoding: 'utf8' }).trim(),
     platform: process.platform, cores: availableParallelism() },
-  serial: process.argv.includes('--serial'), passed: false, stages: {}, tests: [],
+  serial: process.argv.includes('--serial'), part, passed: false, stages: {}, tests: [],
 }
 const output = git('rev-parse', '--git-path', 'verification')
 const temp = mkdtempSync(join(tmpdir(), 'verify-'))
@@ -32,9 +37,11 @@ try {
   const stages = report.stages
   const deleted = git('ls-files', '--deleted', '--', '*/evals/test*.py', 'scripts/tests/*.test.mjs')
   if (deleted) throw new Error(`Missing tracked tests: ${deleted}`)
-  stages.validate = spawnSync('npm', ['run', 'validate'], { stdio: 'inherit' }).status === 0
-  if (stages.validate) stages.distribution = distribution()
-  if (stages.distribution) stages.skills = await runSkills(report.tests, report.serial)
+  if (!shard) {
+    stages.validate = spawnSync('npm', ['run', 'validate'], { stdio: 'inherit' }).status === 0
+    if (stages.validate) stages.distribution = distribution()
+  }
+  if (shard || stages.distribution) stages.skills = await runSkills(report.tests, report.serial, part)
   report.passed = stages.skills === true
 } finally {
   rmSync(temp, { recursive: true, force: true })

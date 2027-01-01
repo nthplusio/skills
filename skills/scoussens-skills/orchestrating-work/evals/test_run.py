@@ -1719,6 +1719,34 @@ class Replanning(Workspace):
         self.assertIn("used its 1 attempts", self.refused("dispatch", "--task", "c", "--handle-id", "x"))
 
 
+    def test_a_finished_task_that_a_plan_only_left_out_keeps_its_record(self):
+        def sync(*tasks):
+            self.plan(*tasks)
+            return self.ok("sync")
+
+        def record():
+            fields = ("status", "resultStatus", "verification", "integration", "handoffPath")
+            return {name: {key: self.row(name)[key] for key in fields} for name in ("a", "check")}
+
+        a, check, b = task("a"), task("check", "verifier", verifies="a"), task("b")
+        self.start(a, check, b)
+        self.dispatch("a")
+        self.finish("a")
+        self.dispatch("check")
+        self.finish("check", "## Verification\nunit-test-verified\n")
+        self.integrate("a")
+        finished = record()
+        self.assertIsNotNone(finished["a"]["integration"])
+        self.assertEqual(finished["a"]["verification"], "unit-test-verified")
+        self.assertEqual(sorted(sync(b)["pruned"]), ["a", "check"])
+        self.assertEqual(sorted(sync(a, check, b)["restored"]), ["a", "check"])
+        self.assertEqual(record(), finished)
+        sync(b)
+        sync({**a, "scopedGoal": "Do a another way"}, check, b)
+        self.assertEqual(record(), {"a": {"status": "pending", "resultStatus": None, "verification": None,
+                                          "integration": None, "handoffPath": None}, "check": finished["check"]})
+
+
 class Settings(Workspace):
     settings = {"limits": {"concurrent": 3}}
 
