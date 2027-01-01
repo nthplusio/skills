@@ -418,6 +418,13 @@ class Capacity(GoalRuns):
         added = {**self.research, "pathsAllowed": ["dates/**"]}, more
         self.assertIn("reconcile reservations", sync(*added).stderr)
         write()  # back to the plan the run still holds
+        records = self.workspace / "lifecycle.json"  # as an older release observed the saved copy, without what it assigns
+        older = json.loads(records.read_text())
+        for seen in (w for obs in older["observations"] for w in obs["workers"] if "inbox" in w):
+            del seen["inbox"]["assigned"]
+        records.write_text(json.dumps(older))
+        self.assertIn("observe --inbox T-old", self.refused(*bind))
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
         self.assertIn("--reuse T-old", self.refused("reserve", "--task", "dates", "--reuse", "T-other"))  # never seen
         self.assertIn("Do not send", self.ok(*bind)["next"])
         self.ok("dispatch", "--task", "dates", "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
