@@ -138,6 +138,7 @@ import intake  # noqa: E402
 DECLARATION = SKILL / "config" / "orchestrate.section.json"
 ASSETS = SKILL / "assets"
 SCHEMA_VERSION = 11
+RESULT_STATUS = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}  # a task's status for each result
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
@@ -1062,6 +1063,20 @@ def new_row(task, plan):
             "finishedAt": None, "lastUpdate": None, "note": None, "attempts": 0, "prNumber": None,
             "verification": None, "verifiedAttempt": None, "integration": None, "reserved": None, "paths": None,
             "whereabouts": None, "inspected": None, "headCommit": None, "history": []}
+
+
+def briefed_with(run, row):
+    """The run's goal, this task's starting ref and the criteria it answers, as they stand now. A task put back in the
+    plan keeps its result only while these hold. None when the frozen criteria cannot be read."""
+    if run.quality_fault:
+        return None
+    quality, name = sibling("quality"), row["name"]
+    record = run.quality or quality.freeze(None, run.plan)[0]
+    criteria = quality.block(record, run.plan, run.ledger, name)
+    if not run.final(row):  # a final check answers to every criterion, as at binding
+        criteria = quality.own_criteria(criteria)
+    ref = run.tasks[name].get("startingRef") or run.plan.get("baseBranch")
+    return plan_digest([run.plan.get("goal"), ref, criteria])
 
 
 def launch_terms(task):
@@ -2182,8 +2197,9 @@ class Run:
         if self.settings.get("seatPlan"):
             delegates = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "delegate"}
             held = (delegates | {a["agentId"] for a in self.adopted}) - self.closed_handles()
-        else:
+        else:  # a released start holds its slot until closed, though only the owner can agree to that
             held = {item["agentId"] for item in self.to_close(retained={}) if not self.asks_first(item)}
+            held |= lifecycle().released_handles(self.rows.values()) - self.closed_handles()
         return sorted(held - active - {reuse})
 
     def located(self, row):
@@ -3687,14 +3703,24 @@ def cmd_sync(args):
                 run.rows[name] = new_row(task, run.plan)
                 added.append(name)
                 continue
-            row["offer"] = launch_terms(task)
+            offered, row["offer"] = row.get("offer"), launch_terms(task)
+            briefed = briefed_with(run, row) if row["history"] else None
             if row["status"] == "pruned":
-                # Put back in the plan: it runs again, and the attempts it already spent still count.
-                row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
-                           integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
-                           handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None, lastUpdate=now())
-                row.pop("evidence", None)
+                # A seat's model may have moved while the task was away; that is not a change to its entry.
+                same = offered and offered == launch_terms({**task, "model": offered.get("model")} if "seat" in task else task)
+                if same and briefed and briefed == row.get("briefedWith"):  # what it recorded still stands, and its status is the one that record gave it
+                    ended = row["history"][-1].get("result") if row["finishedAt"] else None
+                    row.update(status=RESULT_STATUS.get(ended, "pending"), lastUpdate=now())
+                else:
+                    # Put back changed: it runs again, and the attempts it already spent still count.
+                    row.update(status="pending", resultStatus=None, verification=None, verifiedAttempt=None,
+                               integration=None, whereabouts=None, handoffPath=None, agentId=None, handleKind=None,
+                               handleTerm=None, inspected=None, headCommit=None, startedAt=None, finishedAt=None,
+                               lastUpdate=now())
+                    row.pop("evidence", None)
                 restored.append(name)
+            if briefed:
+                row["briefedWith"] = briefed
             if row["status"] == "pending":
                 row.update(model=task["model"], dependsOn=needs(task), type=task["type"],
                            startingRef=task.get("startingRef") or run.plan.get("baseBranch", "workspace"))
@@ -4083,6 +4109,32 @@ def release_receipt(run, data, reservation, state, evidence):
     return handle, obs["id"]
 
 
+def release_witnessed(run, row, slot, state, evidence):
+    """Release a title seen working that cannot be bound truthfully. Keeps only what the listing showed: the worker
+    stays open and its start stays counted, while the task gets no attempt."""
+    name, evidence, claim = row["name"], (evidence or "").strip(), state["claim"]
+    if not evidence:
+        raise Refusal(f"{state['gate']['message']} If its terms cannot hold, say why with release --evidence")
+    if claim and claim["status"] != "done":
+        raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
+    handle = state["gate"]["handle"]
+    if not sibling("eligibility").read(run).check(name, "reserve", handle)[0]:  # reserve would bind it now
+        raise Refusal(state["gate"]["message"])
+    first = run.starts.active[slot["title"]][handle]
+    if slot not in row.setdefault("releases", []):  # sync has not retired this title yet
+        row["releases"].append(slot)
+    slot.update(releasedAt=now(), evidence=evidence,
+                witnessed={"handle": handle, "observation": first["id"], "at": first["at"]})
+    if handle not in {a["agentId"] for a in run.adopted}:
+        delegates = [k["native"] for k in run.meta["agents"]["kinds"] if k["term"] == "delegate"]
+        run.adopted.append({"agentId": handle, "handleKind": delegates[0] if len(delegates) == 1 else "unknown",
+                            "note": evidence, "at": now(), "closed": None})
+    run.attention(f"Released {name} on {handle} ({first['id']}): {evidence}")
+    row["lastUpdate"] = now()
+    run.save()
+    return {"ok": True, "task": name}
+
+
 def cmd_release(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
@@ -4092,6 +4144,8 @@ def cmd_release(args):
         data = lifecycle_data(run)
         state = reservation_states(run, data)[args.task]
         reservation = run.slots[args.task]
+        if state["state"] == "unbound":
+            return release_witnessed(run, row, reservation, state, args.evidence)
         handle, receipt = release_receipt(run, data, reservation, state, args.evidence)
         if handle:
             send = reservation.get("send")
@@ -4266,6 +4320,7 @@ def cmd_dispatch(args):
                                "where": args.where, "route": args.route, "collect": assignment["collect"],
                                "onLeadModel": on_lead_model(kind), "closed": None,
                                "briefPath": str(stored.relative_to(run.workspace)) if stored else None})
+        row["briefedWith"] = briefed_with(run, row)
         attempt = row["history"][-1]
         if digest and (digest == assignment["issued"].get("digest") or change):
             attempt["reservation"]["issued"] = assignment["issued"]
@@ -4482,7 +4537,7 @@ def cmd_complete(args):
                     run.quality["findings"].update(new)
         if text is not None:
             attempt.setdefault("findingIds", []).extend(new)
-        status = {"finished": "handed-off", "error": "error", "cancelled": "cancelled"}[args.result]
+        status = RESULT_STATUS[args.result]
         unreadable = args.result == "finished" and found["problems"]
         if found["decisions"] and not unreadable:
             attempt["proposedDecisions"] = found["decisions"]
@@ -5827,7 +5882,8 @@ def cmd_observe(args):
             exact = hashlib.sha256(raw).hexdigest()
             worker["inbox"] = {"id": lifecycle().short_id("inbox", handle, exact), "brief": exact,
                                "digest": hashlib.sha256(text.rstrip().encode()).hexdigest(),
-                               "criteria": sibling("quality").received_criteria(text)}
+                               "criteria": sibling("quality").received_criteria(text),
+                               "says": sibling("quality").assigned(text)}
         if isinstance(given, dict):
             try:
                 sibling("resources").inventory(data, obs, given, run.meta["runId"])
@@ -6599,7 +6655,8 @@ def build_parser():
             p.add_argument("--reuse", metavar="HANDLE",
                            help="reserve an idle agent, or bind the exact working handle reconcile identified without sending")
         else:
-            p.add_argument("--evidence", help="confirmation that a reused worker did not receive the brief")
+            p.add_argument("--evidence", help="confirmation that a reused worker did not receive the brief, or why "
+                                              "the title it was seen working under cannot be bound")
     p = command("dispatch", cmd_dispatch, writes=True)
     p.add_argument("--prepare", action="store_true", help="check the confirmed seat and record a one-use send intent")
     p.add_argument("--task", required=True)

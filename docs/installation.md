@@ -123,9 +123,9 @@ strict chat target to bypass a policy gate.
 
 `DISABLE_TELEMETRY=1 npm run check:builder` separately runs **skills@latest**
 discovery to catch upstream changes; it is not the pinned installation check.
-Run `npm run test:browser` explicitly for the business-rules explorer's two
-Chromium cases. That command fails if agent-browser is absent rather than
-silently skipping. The ordinary Python suite keeps its opt-in behavior. Teaching
+Run `npm run test:browser` explicitly for the Chromium cases of the
+business-rules explorer, the questionnaire and the project overview. That
+command fails if agent-browser is absent rather than silently skipping. The ordinary Python suite keeps its opt-in behavior. Teaching
 page interaction and target-product browser cases remain in the agent evaluation
 route and must be reported unverified until executed.
 

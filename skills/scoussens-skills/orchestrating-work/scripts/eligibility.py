@@ -12,6 +12,7 @@ the view, so asking again, or in another order, gives the same answer. A writer 
 lifecycle.py says what the host showed, planning.py ranks the seats and launch_policy.py holds the owner's ceiling.
 run.py records the outcome and words the lead's next step."""
 
+import re
 import shlex
 from fnmatch import fnmatchcase
 from functools import lru_cache
@@ -206,16 +207,27 @@ def first_refusal(snapshot, assignment, handle, stage, at):
     if gate := barrier(snapshot, name, reserved, handle, assignment.get("launchEffect")):
         if data and gate["kind"] in ("unbound", "launch-receipt") and gate["handle"] == handle:
             binding = reserved.get("assignment", {})
+            # A title retired by sync, or never reserved, holds its worker to the terms it was bound with, not to the
+            # plan file as a whole: tasks added since must not strand it.
+            late = gate["kind"] == "unbound" or "observation" in binding
             if binding:
                 claim = {k: v for k, v in (reserved.get("claim") or {}).items() if k != "location"}
-                if (binding.get("plan") != assignment["plan"] or binding.get("seat") != task.get("seat")
-                        or binding.get("model") != assignment["model"] or claim != task.get("fit", {})):
-                    return refuse("assignment", "restore the original plan, seat, proof limits and issued brief for "
-                                  f"{name}. Do not send work or launch again")
+                paths = list(quality.recorder().task_paths(task or {}))
+                changed = [term for term, differs in (
+                    ("plan", not late and binding.get("plan") != assignment["plan"]),
+                    ("seat", binding.get("seat") != (task or {}).get("seat")),
+                    ("model", binding.get("model") != assignment["model"]),
+                    ("proof limits", claim != (task or {}).get("fit", {})),
+                    ("paths", binding.get("paths", paths) != paths)) if differs]
+                if changed:
+                    what = ", ".join(changed) if late else "plan, seat, proof limits"
+                    return refuse("assignment", f"restore the original {what} and issued brief for {name}. Do not send "
+                                  "work or launch again")
             state = snapshot["reservations"][name]
             if state.get("conflict"):
                 return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
-            if not (inbox := state.get("inbox")):
+            moved = stage == "reserve" and binding and binding.get("plan") != assignment["plan"]
+            if not (inbox := state.get("inbox")) or moved and not inbox.get("says"):
                 return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
                               "with a complete listing. Do not send work again")
             if not assignment["issued"]:
@@ -223,6 +235,12 @@ def first_refusal(snapshot, assignment, handle, stage, at):
                               f"{inbox['digest']} issued by {gate['startedAt']}. Do not send work again")
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
+            if moved:
+                if not (assignment["assigned"] and re.fullmatch(assignment["assigned"], inbox["says"])):
+                    return refuse("assignment", f"restore the original issued brief for {name}: the current plan would "
+                                  "brief it differently, or what it checks has a later attempt. Do not send work or "
+                                  "launch again")
+                assignment["plan"] = binding["plan"]  # the plan its worker was briefed under
             assignment.update(inbox=inbox, receipt=inbox["receipt"])
         if gate["kind"] == "unbound" and stage == "reserve" and gate["handle"] == handle:
             # Account for the observed worker, never authorize a launch or a message.
@@ -644,6 +662,9 @@ class View:
                                [r["name"] for r in run.rows.values() if r["type"] != "verifier"])
         conflicts = [(other, glob, shared and shares) for other, theirs, shares in facts["paths"]
                      if other != name and (glob := path_clash(paths, theirs))]
+        assigned = None
+        if recording and facts["inventory"] and task and issued and binding and binding.get("plan") != plan:
+            assigned = quality.current_assignment(run, name, issued)
         criteria = None
         if issued and task and facts["inventory"] and not recording and not run.ledger_fault:
             criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name, issued))
@@ -651,8 +672,10 @@ class View:
             "row": {**row, "reserved": slot}, "task": task,
             "claimKeys": {key for key, (_, bound) in run.allocation.pending.items() if bound is slot},
             "issued": issued, "brief": legacy or issued.get("digest"), "criteria": criteria, "plan": plan,
+            "assigned": assigned,
             "title": slot["title"] if slot else lifecycle.launch_title(run.meta["runId"], row),
-            "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
+            "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]}
+                        | lifecycle.released_handles([run.rows[n] for n in independent if n in run.rows]),
             "model": run.launch_model(row) if task and facts["inventory"] else None,
             "reason": "not started" if row["status"] == "pending" else run.retry_reason(row),
             "limit": run.limit(row), "unread": run.unread(row), "hold": run.plan_hold(row),

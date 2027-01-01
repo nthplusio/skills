@@ -499,6 +499,11 @@ def unpack_releases(state):
     return state
 
 
+def released_handles(rows):
+    """The workers whose witnessed start a lead released without binding it."""
+    return {slot["witnessed"]["handle"] for row in rows for slot in row.get("releases", []) if "witnessed" in slot}
+
+
 class StartIndex:
     """Join the goal's durable listings to reservation generations, never to the latest page alone.
     A title can hold a slot. Only the owning run can bind the worker to an assignment."""
@@ -634,9 +639,9 @@ class Allocation:
         for key, (name, slot) in list(self.pending.items()):
             row = tasks[name]
             base = attempt_title(run_id, row)
-            if slot["title"] != base and not slot["title"].startswith(base + " r"):
-                # A replacement consumed this attempt. Explicit inactivity frees the
-                # displaced worker's capacity, never its charge against the owner limit.
+            if "witnessed" in slot or slot["title"] != base and not slot["title"].startswith(base + " r"):
+                # A replacement consumed this attempt, or the lead released it. Explicit inactivity frees
+                # the displaced worker's capacity, never its charge against the owner limit.
                 if isinstance(key, str) and key not in index.last_working:
                     self.past.add(key)
                     self.handles.remove(key)
@@ -791,8 +796,12 @@ def reservation_state(data, index, task, reserved, seated, at, known, fit):
             if first:
                 proof["startedAt"] = first["at"]
             for when, inbox in index.inboxes.get(handle, []):
-                if when >= moment(proof["startedAt"]) and state.setdefault("inbox", inbox)["brief"] != inbox["brief"]:
+                if when < moment(proof["startedAt"]):
+                    continue
+                if (kept := state.setdefault("inbox", inbox))["brief"] != inbox["brief"]:
                     state["conflict"] = True
+                else:  # an older release observed the same copy without reading what it assigns
+                    state["inbox"] = {**inbox, **kept}
     if not (settled or handles or len(matches) > 1 or matches and not seated):
         return state
     source = claim["id"] if settled else proof["observation"] if proof else title
@@ -924,7 +933,9 @@ def reconcile(records, data, at=None):
     settling = set()
     for handle, (name, slot) in records["detached"].items():
         known.add(handle)
-        why = (f"{handle} started under `{slot['title']}`. Restore the original plan and preserve its result. "
+        why = (f"{handle} still works under `{slot['title']}`, a title you released. Observe it inactive before "
+               "retrying. Do not launch again." if "witnessed" in slot else
+               f"{handle} started under `{slot['title']}`. Restore the original plan and preserve its result. "
                "If a replacement took this attempt, observe the original inactive before retrying. Do not launch again.")
         flag("detached-launch", task=name, handle=handle, why=why)
         holds.append({"task": name, "handle": handle, "why": why})
@@ -1074,7 +1085,9 @@ def reconcile(records, data, at=None):
                              if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "delegate"
                              and not archived_in(observed.get(a["handle"]))}
                             | {a["handle"] for a in records["adopted"]
-                               if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running)
+                               if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running
+                           # A released worker still seen working is counted as reserved, not as finished.
+                           - {h for h, (_, slot) in records["detached"].items() if "witnessed" in slot})
     open_workers = sorted({a["handle"] for a in records["attempts"]
                            if a["term"] == "delegate" and not a["closed"] and a["latest"]
                            and not archived_in(observed.get(a["handle"]))}
