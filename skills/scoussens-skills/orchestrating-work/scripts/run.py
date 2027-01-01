@@ -2021,8 +2021,9 @@ class Run:
         if self.settings.get("seatPlan"):
             delegates = {e["agentId"] for r in self.rows.values() for e in r["history"] if e["term"] == "delegate"}
             held = (delegates | {a["agentId"] for a in self.adopted}) - self.closed_handles()
-        else:
+        else:  # a released start holds its slot until closed, though only the owner can agree to that
             held = {item["agentId"] for item in self.to_close(retained={}) if not self.asks_first(item)}
+            held |= lifecycle().released_handles(self.rows.values()) - self.closed_handles()
         return sorted(held - active - {reuse})
 
     def located(self, row):
@@ -3805,6 +3806,30 @@ def release_receipt(run, data, reservation, state, evidence):
     return handle, obs["id"]
 
 
+def release_witnessed(run, row, slot, state, evidence):
+    """Release a title seen working that cannot be bound truthfully. Keeps only what the listing showed: the worker
+    stays open and its start stays counted, while the task gets no attempt."""
+    name, evidence, claim = row["name"], (evidence or "").strip(), state["claim"]
+    if not evidence:
+        raise Refusal(f"{state['gate']['message']} If its terms cannot hold, say why with release --evidence")
+    if claim and claim["status"] != "done":
+        raise Refusal(f"settle {claim['id']} against the host before releasing its reservation")
+    handle = state["gate"]["handle"]
+    first = run.starts.active[slot["title"]][handle]
+    if slot not in row.setdefault("releases", []):  # sync has not retired this title yet
+        row["releases"].append(slot)
+    slot.update(releasedAt=now(), evidence=evidence,
+                witnessed={"handle": handle, "observation": first["id"], "at": first["at"]})
+    if handle not in {a["agentId"] for a in run.adopted}:
+        delegates = [k["native"] for k in run.meta["agents"]["kinds"] if k["term"] == "delegate"]
+        run.adopted.append({"agentId": handle, "handleKind": delegates[0] if len(delegates) == 1 else "unknown",
+                            "note": evidence, "at": now(), "closed": None})
+    run.attention(f"Released {name} on {handle} ({first['id']}): {evidence}")
+    row["lastUpdate"] = now()
+    run.save()
+    return {"ok": True, "task": name}
+
+
 def cmd_release(args):
     with Lock(args.workspace):
         run = open_run(args, plan=False)
@@ -3814,6 +3839,8 @@ def cmd_release(args):
         data = lifecycle_data(run)
         state = reservation_states(run, data)[args.task]
         reservation = run.slots[args.task]
+        if state["state"] == "unbound":
+            return release_witnessed(run, row, reservation, state, args.evidence)
         handle, receipt = release_receipt(run, data, reservation, state, args.evidence)
         if handle:
             send = reservation.get("send")
@@ -6214,7 +6241,8 @@ def build_parser():
             p.add_argument("--reuse", metavar="HANDLE",
                            help="reserve an idle agent, or bind the exact working handle reconcile identified without sending")
         else:
-            p.add_argument("--evidence", help="confirmation that a reused worker did not receive the brief")
+            p.add_argument("--evidence", help="confirmation that a reused worker did not receive the brief, or why "
+                                              "the title it was seen working under cannot be bound")
     p = command("dispatch", cmd_dispatch, writes=True)
     p.add_argument("--prepare", action="store_true", help="check the confirmed seat and record a one-use send intent")
     p.add_argument("--task", required=True)

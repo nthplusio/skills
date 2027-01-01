@@ -456,6 +456,109 @@ class Capacity(GoalRuns):
                 self.assertIn(f"original {term}", refusal)
                 self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
 
+    def unbindable(self, *later):
+        """dates is listed working under its first title, which a sync retired before anyone was briefed on it. Its
+        brief went out under the next title, and the plan then widened its paths, so no dispatch of T-old is true."""
+        dates = {**self.research, "pathsAllowed": ["dates/**"]}
+        other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
+        self.start(dates, other, *later)
+        self.enter()
+        self.inventory()
+        self.ceiling(1, 9)  # high enough that free counts worker slots
+        self.plan({**dates, "pathsAllowed": ["dates/**", "notes/**"]}, other, *later)
+        self.ok("sync", seen=False)
+        brief = self.root / "work.md"
+        brief.write_text(self.quality("brief", "--task", "dates").stdout)
+        dates["pathsAllowed"] = ["dates/**", "notes/**", "sources/**"]
+        self.plan(dates, other, *later)
+        self.ok("sync", seen=False)
+        first = self.retired("dates")[0]
+        self.assertNotIn("issued", first["assignment"])
+        worker = {**WORKER, "handle": "T-old", "title": first["title"], "state": "working", "archived": False,
+                  "environment": "native", "routes": ["transfer"], "collect": ["report"]}
+        seen = test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
+        test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
+        more = {**self.research, "name": "more", "seatReason": "Add one task", "acceptance": ["Adds one"]}
+        return worker, seen, (dates, other), (dates, other, more)
+
+    def slots_and_starts(self):
+        """The launch counts, then the worker slots next reports free, taken and the goal holds."""
+        view = self.ok("next")
+        budget = view["launchBudget"]
+        return ((view["launches"]["used"], budget["used"] + budget["reserved"], budget["remaining"]),
+                view["free"], view["workers"]["reserved"] + view["workers"]["finishedStillOpen"],
+                self.ok("reconcile")["capacity"]["used"])
+
+    def test_an_unbound_title_that_cannot_be_bound_is_released_with_what_was_witnessed(self):
+        worker, seen, synced, added = self.unbindable()
+        release = ("release", "--task", "dates")
+        why = "Its brief went out under a later title"
+        self.plan(*added)
+        self.assertIn("reconcile reservations", self.run_cli("sync", seen=False).stderr)
+        self.plan(*synced)
+        self.refused("reserve", "--task", "dates", "--reuse", "T-old")
+        before = self.slots_and_starts()
+        self.assertIn("--evidence", self.refused(*release))
+        self.assertIn("--evidence", self.refused(*release, "--evidence", "  "))
+        self.ok(*release, "--evidence", why)
+        self.assertEqual(self.slots_and_starts(), before)
+        self.refused(*release, "--evidence", why)  # nothing is reserved any more
+        self.plan(*added)
+        done = self.run_cli("sync", seen=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.quality("freeze").check_returncode()
+        entry = self.retired("dates")[0]
+        self.assertEqual((entry["witnessed"], entry["evidence"]),
+                         ({"handle": "T-old", "observation": seen["id"], "at": seen["at"]}, why))  # the first sighting
+        row = self.row("dates")
+        self.assertEqual((row["status"], row["attempts"], row["history"], row["startedAt"], row["agentId"],
+                          row["resultStatus"], row["reserved"]), ("pending", 0, [], None, None, None, None))
+        self.assertNotIn("send", entry)
+        self.assertEqual([(a["agentId"], a["note"], a["closed"]) for a in self.state()["adopted"]],
+                         [("T-old", why, None)])
+
+        # While it was last seen working, its task waits for it.
+        self.assertIn("T-old still works", self.refused("reserve", "--task", "dates"))
+        self.assertIn("a title you released", str(self.ok("reconcile")["holds"]))
+        self.inventory({**worker, "state": "idle"})
+        self.assertEqual(self.slots_and_starts(), before)  # idle, it keeps its slot and its start until closed
+        title = self.ok("reserve", "--task", "dates")["title"]
+        self.assertNotIn(title, [slot["title"] for slot in self.retired("dates")])
+        self.inventory({**worker, "state": "idle"})
+        self.ok(*release)
+        self.archived.add("T-old")
+        closed = self.inventory({**worker, "state": "idle", "archived": True})
+        self.ok("record-close", "--evidence", closed["id"], *self.writer())
+        starts, free, taken, held = before
+        self.assertEqual(self.slots_and_starts(), (starts, free + 1, taken - 1, held - 1))  # closed frees the slot, not the start
+
+    def test_a_released_worker_cannot_check_the_task_it_was_seen_working_on(self):
+        worker, *_ = self.unbindable(self.review)
+        self.ok("release", "--task", "dates", "--evidence", "Its brief went out under a later title")
+        self.inventory({**worker, "state": "idle"})
+        self.attempt("dates")
+        self.ok("integrate", "--task", "dates", "--in-place")
+        self.inventory({**worker, "state": "idle", "model": self.row("review")["model"]})
+        self.assertIn("T-old contributed", self.refused("reserve", "--task", "review", "--reuse", "T-old"))
+
+    def test_a_title_seen_working_without_a_reservation_is_released_in_an_unseated_run(self):
+        self.start(task("build"), task("other"))
+        self.entry()
+        self.inventory()
+        title = f"{self.state()['run']['runId']} build a1"
+        worker = {"handle": "T-old", "state": "working", "title": title, "archived": False}
+        self.inventory(worker)
+        used = self.ok("reconcile")["capacity"]["used"]
+        self.ok("release", "--task", "build", "--evidence", "Its brief was never saved")
+        self.inventory({**worker, "state": "idle"})
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], used)
+        self.assertEqual(self.retired("build")[0]["witnessed"]["handle"], "T-old")
+        self.assertEqual(self.ok("reserve", "--task", "build")["title"], title + " r2")
+        self.inventory({**worker, "state": "idle"})
+        self.ok("release", "--task", "build")
+        self.ok("close", "--handle-id", "T-old", "--owner-agreed")
+        self.assertEqual(self.ok("reconcile")["capacity"]["used"], used - 1)
+
     def test_a_seat_model_that_moved_does_not_rerun_a_task_a_plan_only_left_out(self):
         notes = {**self.research, "name": "notes", "seatReason": "Record what was compared"}
         self.start(self.research, notes)

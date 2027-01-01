@@ -668,7 +668,8 @@ class View:
             "issued": issued, "brief": legacy or issued.get("digest"), "criteria": criteria, "plan": plan,
             "assigned": assigned,
             "title": slot["title"] if slot else lifecycle.launch_title(run.meta["runId"], row),
-            "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]},
+            "excluded": {e["agentId"] for n in independent if n in run.rows for e in run.rows[n]["history"]}
+                        | lifecycle.released_handles([run.rows[n] for n in independent if n in run.rows]),
             "model": run.launch_model(row) if task and facts["inventory"] else None,
             "reason": "not started" if row["status"] == "pending" else run.retry_reason(row),
             "limit": run.limit(row), "unread": run.unread(row), "hold": run.plan_hold(row),
