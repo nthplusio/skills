@@ -30,6 +30,8 @@ def main():
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--state", action="append", required=True)
     parser.add_argument("--expected", required=True)
+    parser.add_argument("--environment", help="Where this command runs, including engine or browser version")
+    parser.add_argument("--location", help="Where the reviewer can inspect the retained evidence")
     parser.add_argument("--exclude", action="append", default=[])
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -42,6 +44,7 @@ def main():
     if initial["head"] != args.head or initial["tracked_changes"]:
         parser.error("use a clean worktree at --head; do not verify mutable source")
     record = {**initial, "command": command, "states": args.state, "expected": args.expected,
+              "environment": args.environment, "location": args.location,
               "exclusions": args.exclude, "started_at": datetime.now(timezone.utc).isoformat()}
     child = subprocess.Popen(command, start_new_session=True)
     changed = False
@@ -65,6 +68,7 @@ def main():
     changed = changed or source(args.base) != initial
     code = 1 if changed else child.returncode
     record.update(exit_code=code, observed="Source changed; evidence invalid" if changed else f"Command exited {code}; inspect retained output against expected outcome",
+                  result="fail" if code else "unverified",
                   ended_at=datetime.now(timezone.utc).isoformat())
     args.manifest.parent.mkdir(parents=True, exist_ok=True)
     args.manifest.write_text(json.dumps(record, indent=2) + "\n")

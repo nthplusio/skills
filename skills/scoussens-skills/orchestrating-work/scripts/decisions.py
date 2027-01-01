@@ -1062,11 +1062,11 @@ def read_records(path):
             for ident, file in record_paths(path).items()}
 
 
-def stored(path):
+def stored(path, settings=None):
     """What the ledger at path holds, as one dict whichever layout its files are in, before load() upgrades an
-    older shape and checks the rest; None when there is no ledger."""
+    older shape and checks the rest; None when there is no ledger. settings stands for the ledger's own file."""
     path = Path(path)
-    settings = read_object(path)
+    settings = read_object(path) if settings is None else settings
     if settings is None or not split(settings):
         return settings
     fault = next((f"{key} belongs in the records" for key in ("entries", "nextId") if key in settings), None)
@@ -1093,13 +1093,14 @@ def listed_first(found):
     return found[0] + (f" (and {len(found) - 1} more)" if len(found) > 1 else "")
 
 
-def load(path):
+def load(path, settings=None):
     """The ledger at path, as a dict. A file that does not exist holds no decisions, and whatever first saves to it
     creates a version 8 ledger; only migrate moves one that exists. A file that is not a ledger
     this script reads raises Refusal, naming the path of the fault. A version 8 ledger, one record per decision,
-    reads as the same dict a version 7 file gives, so no caller needs to know which it has."""
+    reads as the same dict a version 7 file gives, so no caller needs to know which it has. settings, version 8
+    ones not yet written to path, are read in place of that file."""
     path = Path(path)
-    ledger = stored(path)
+    ledger = stored(path, settings)
     if ledger is None:
         if left := next(iter(record_paths(path).values()), None):
             raise Refusal(f"{path} is missing, but the ledger's records, such as {left}, are here; restore {path.name} "
@@ -2663,6 +2664,45 @@ def cmd_refer(args):
     print(f"{entry['id']} remains open")
 
 
+def conflict_path(path, entry):
+    return notes_path(path, entry["id"]).with_suffix(".conflict.json")
+
+
+def has_conflict(path, entry):
+    """A rejected owner answer still disputes this ruling until explicit supersession."""
+    if entry["status"] != "answered" or entry["supersededBy"]:
+        return False
+    try:
+        conflict_path(path, entry).stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def conflict_move(path, old, new, moved, held_in, keepers):
+    """Where the file that holds a second answer to the decision numbered old goes when one decision, moved, leaves
+    that number for new: (from, to), or None when there is no file or it is not moved's. Only an answered ask has
+    one, and the file does not say which it disputes. So this refuses when a decision that stays old, one of
+    keepers, {where it is held: decision}, is answered too, unless each has a file, and when a file has the new
+    name. It writes nothing: a caller checks every move before its first write and moves before it saves."""
+    source, target = (conflict_path(path, {"id": ident}) for ident in (old, new))
+    if not source.exists() or moved.get("status") != "answered":
+        return None
+    taken = os.path.lexists(target)
+    if rivals := [str(where) for where, keeper in keepers.items() if keeper.get("status") == "answered"]:
+        if taken:
+            return None
+        raise Refusal(f"nothing was changed: {source} holds a second owner answer to {old}, and does not say whether "
+                      f"it disputes the answered ask in {held_in}, which becomes {new}, or the one in "
+                      f"{' or '.join(rivals)}. If the first, rename it {target.name}. If the other, move it out of "
+                      f"{source.parent} and put it back after this command. Then run this command again")
+    if taken:
+        raise Refusal(f"nothing was changed: {source} holds a second owner answer to {old}, which becomes {new}, and "
+                      f"{target} is in the way. Move that file away if it belongs to no decision, then run this "
+                      "command again")
+    return source, target
+
+
 def cmd_answer(args):
     path = ledger_path(args)
     ledger = load(path)
@@ -2670,10 +2710,21 @@ def cmd_answer(args):
     if entry["kind"] != "ask":
         raise Refusal(f"{entry['id']} is a choice the agent made, which the owner vetoes; run veto {entry['id']} "
                       "with the owner's words")
-    if to_confirm(entry) and args.holds is not None:
-        reword(args, path, ledger, entry)
+    if to_confirm(entry) and args.holds is not None and args.ruling is None and args.ruling_file is None:
+        reword(args, path, ledger, entry)  # a sentence alone; other words from the owner are a second answer
         return
     if entry["status"] == "answered":
+        if not entry["supersededBy"] and args.source == "owner" and (args.where or "").strip():
+            other = ruling_from(args, "answer", entry["id"])
+            if other["text"].strip() != entry["ruling"]["text"].strip():
+                candidate = dict(entry, ruling=other)
+                found = ledger_problems(dict(ledger, entries=[candidate if e is entry else e for e in ledger["entries"]]))
+                if found:
+                    raise Refusal(found[0])
+                if not has_conflict(path, entry):
+                    write_atomically(conflict_path(path, entry), json.dumps(other).encode(), keep_previous=False, like=path)
+                raise Refusal(f"{entry['id']} is answered once; conflict recorded. Get a new owner ruling, then "
+                              f"supersede {entry['id']} --by NEW before acting")
         how = f"; to say what now holds before the owner sees it, pass --holds alone" if to_confirm(entry) else ""
         raise Refusal(f"{entry['id']} was answered on {entry['ruling']['at']} and an ask is answered once; if the "
                       f"owner changed their mind, submit a new ask that says what changed{how}")
@@ -3136,6 +3187,8 @@ def replaceable(ledger, path, ident, new):
     if new["status"] not in ("answered", "vetoed"):
         raise Refusal(f"{new['id']} is {new['status']}, and only a ruling the owner has made supersedes a decision; "
                       "record the owner's words with answer or veto first")
+    if has_conflict(path, new):
+        raise Refusal(f"{new['id']} has conflicting answers; reconcile it before using it as a ruling")
     if parse_moment(new["ruling"]["at"]) < parse_moment(ruled_at(old)):
         raise Refusal(f"{new['id']} was ruled on {new['ruling']['at']}, before {old['id']} on {ruled_at(old)}, so it "
                       "is not the later ruling; check which decision replaces which")
@@ -3374,6 +3427,9 @@ def cmd_list(args):
     places = {item["id"]: item for item in ranked(ledger, path)}
     # The open asks come first, in priority order; the rest keep the order they were recorded in.
     entries.sort(key=lambda e: places[e["id"]]["rank"] if e["id"] in places else len(places) + 1)
+    for entry in entries:
+        if has_conflict(path, entry):
+            entry["conflict"] = True
     if args.json:
         print(json.dumps(entries, indent=2, ensure_ascii=False))
         return
@@ -3391,6 +3447,8 @@ def cmd_list(args):
             replaced_by, blocks = f" replaced by {e['supersededBy']['by']};", ""
         if "replaces" in e:
             replaced_by += f" replaces {e['replaces']};"
+        if e.get("conflict"):
+            replaced_by += " conflicting answers;"
         print(f"{e['id']} {e['kind']} {e['status']};{replaced_by}{priority}{blocks}{owed}{shown} {one_line(e['question'], 100)}")
 
 
@@ -3501,9 +3559,7 @@ def merge_layouts(path, files):
     if held := sorted({card["id"] for card in cards if card.get("status") in ACTIVE and claimed(card)}, key=number):
         raise Refusal("nothing was changed: " + ". ".join(map(unconfirmed, held)) + ". Do that on the branch that "
                       "claimed the card, after git merge --abort, commit, then merge again")
-    if not in_records(path):
-        write_atomically(path, encoded(ordered(settings[0])), keep_previous=True)
-    ledger = load(path)
+    ledger = load(path, None if in_records(path) else settings[0])  # every check comes before the first write
     here = {entry["id"]: entry for entry in ledger["entries"]}
     held = {(entry["added"], entry["question"]) for entry in ledger["entries"]}
     free = max(ledger["nextId"], other["nextId"])
@@ -3517,6 +3573,11 @@ def merge_layouts(path, files):
                 moved[entry["id"]], free = f"D{free}", free + 1
             new.append(entry)
     seen = [entry["id"] for entry in new if entry["shown"] and entry["id"] in moved]
+    disputes = [conflict_move(path, entry["id"], moved[entry["id"]], entry, whole[0],
+                              {record_path(path, entry["id"]): here[entry["id"]]})
+                for entry in new if entry["id"] in moved]
+    if not in_records(path):
+        write_atomically(path, encoded(ordered(settings[0])), keep_previous=True)
 
     def now(ident):
         return moved.get(ident, ident)
@@ -3539,9 +3600,12 @@ def merge_layouts(path, files):
         ledger["entries"].append(entry)
         ledger.details[entry["id"]] = settled(entry)
     ledger["nextId"] = free
+    for source, target in filter(None, disputes):  # before the save: a run that stops here leaves no answer unheld
+        os.replace(source, target)
     save(path, ledger)
     print(f"{path}: added {', '.join(entry['id'] for entry in new) or 'nothing'}"
           + "".join(f"; {new_id} was {old} in the file, so rename its notes file" for old, new_id in moved.items())
+          + "".join(f"; {source.name} is now {target.name}" for source, target in filter(None, disputes))
           + "".join(f"; tell the owner that {old}, as they saw it, is now {moved[old]}" for old in seen))
     for ident, entry in differs.items():
         if fields := [key for key, value in entry.items() if here[ident].get(key) != value]:
@@ -3613,6 +3677,9 @@ def cmd_renumber(args):
         print(f"{ident} already has the number of its file")
         return
     holder = records.get(old, {})  # the decision that keeps the old number
+    dispute = conflict_move(path, str(old), ident, entry, record_path(path, ident),
+                            {record_path(path, name): other for name, other in records.items()
+                             if other is not entry and other.get("id") == old})
 
     def by(e):
         return (e.get("supersededBy") or {}).get("by")
@@ -3634,9 +3701,12 @@ def cmd_renumber(args):
     for item in entry.get("consequences") or []:
         item["id"] = f"{ident}.{item['id'].partition('.')[2]}"
     touched[ident] = entry  # last, so a run that stops part way can be repeated
+    if dispute:  # first, so a run that stops part way leaves the second answer with the decision it disputes
+        os.replace(*dispute)
     for name, changed in touched.items():
         write_atomically(record_path(path, name), encoded(changed), keep_previous=False, like=path)
-    print(f"{record_path(path, ident)} is {ident}, not {old}")
+    print(f"{record_path(path, ident)} is {ident}, not {old}" + (f"; {dispute[0].name} is now {dispute[1].name}"
+                                                                  if dispute else ""))
     naming = [name for name, other in {**records, **touched}.items() if old in (by(other), other.get("replaces"))
               or any(old in (cited, isinstance(cited, dict) and cited.get("id"))
                      for key in ("after", "supersedes", "supersedes_part") for cited in other["ask"].get(key, []))]

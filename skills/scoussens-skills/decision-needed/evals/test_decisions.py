@@ -260,6 +260,24 @@ class SummaryLine(CliTest):
 
 
 class Lifecycle(CliTest):
+    def test_only_conflicting_owner_answers_block_use_until_superseded(self):
+        self.add()
+        self.ok("shown", "D1", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "Yes.")
+        before = self.ledger.read_bytes()
+        duplicate = ("answer", "D1", "--source", "owner", "--where", "message 2", "--ruling")
+        self.refused(self.run_cli(*duplicate, "Yes."), "answered once")
+        self.assertFalse(json.loads(self.ok("list", "--json").out)[0].get("conflict"))
+        self.refused(self.run_cli(*duplicate, "No."), "conflict", "supersede")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertTrue(json.loads(self.ok("list", "--json").out)[0]["conflict"])
+        self.add("Which answer stands?")
+        self.ok("shown", "D2", "--where", "reply 3")
+        self.ok("answer", "D2", "--ruling", "No.")
+        self.ok("supersede", "D1", "--by", "D2")
+        self.assertFalse(any(e.get("conflict") for e in json.loads(self.ok("list", "--json").out)))
+        self.assertEqual(self.entry("D1")["ruling"]["text"], "Yes.")
+
     def test_an_ask_is_answered_once(self):
         self.add("A?", blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")

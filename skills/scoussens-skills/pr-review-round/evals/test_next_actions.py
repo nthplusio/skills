@@ -138,6 +138,43 @@ class NextActionTests(unittest.TestCase):
     def yours(self, text):
         return text.split("Waiting on you:")[1].split("Waiting on someone else:")[0]
 
+    def test_same_head_request_overrides_carry_and_unknown_cannot_settle(self):
+        import brief
+        self.save(adr_gated(20))
+        request = evidence(HEAD, timeline=[dict(event="review_requested", id=8,
+                           requested_reviewer="reviewer", created_at="2026-12-15T12:00:00Z")])
+        request["requestedReviewers"] = ["user:reviewer"]
+        with patch.object(brief, "collect", return_value=request), patch.object(ledger, "me", return_value="reviewer"), \
+                patch.dict(globals(), evidence=lambda *args: request):
+            self.assertFalse(brief.can_reuse("owner/repo", 20, HEAD))
+            self.assertIn("fresh review", self.next_actions([row(20, mergeable="CONFLICTING")], [20]))
+            request["requestedReviewers"] = []
+            self.assertTrue(brief.can_reuse("owner/repo", 20, HEAD))
+            request["failedFetches"] = ["timeline"]
+            self.assertFalse(brief.can_reuse("owner/repo", 20, HEAD))
+            self.assertNotIn("settled", self.next_actions([row(20)], [20]))
+
+    def test_old_round_cannot_settle_on_the_same_head_without_revalidation(self):
+        self.save(adr_gated(20))
+        self.round = ledger.round_start("main", "owner/repo")
+        text = self.next_actions([row(20)], [20])
+        self.assertIn("revalidate", text)
+        self.assertNotIn("settled", text)
+
+    def test_unrelated_wake_checks_hold_without_stalling_thirteen_reviews(self):
+        import merge_hold
+        numbers = list(range(17, 30))
+        with patch.object(merge_hold, "sweep", return_value=["#42 merged during hold"]) as sweep:
+            text = self.next_actions([row(n) for n in numbers], numbers)
+            sweep.assert_called_once_with("owner/repo")
+            self.assertIn("#42 merged during hold", text)
+            self.assertEqual(text.count("review: no saved assessment"), len(numbers))
+            self.save(*(assessment(n) for n in numbers))
+            with patch.object(merge_hold, "active", return_value=True):
+                text = self.next_actions([row(n) for n in numbers], numbers)
+                self.assertIn("Round work on 0 of 13", text)
+                self.assertNotIn("approve, then", text)
+
     def mixed_queue(self):
         self.save(assessment(17), assessment(18), assessment(19), adr_gated(20), assessment(21))
         return [row(16 + 6, head="e" * 40),  # #22 opened after the scope snapshot

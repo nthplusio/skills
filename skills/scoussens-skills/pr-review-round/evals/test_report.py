@@ -16,6 +16,7 @@ from unittest.mock import patch
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / "scripts"))
 import ledger
+import reapprove
 import round_report
 from pr_history import normalize
 import render_round
@@ -445,6 +446,35 @@ class ReportTests(unittest.TestCase):
                 round_report.main()
         return {r["number"]: r for r in json.loads(output.getvalue())}, errors.getvalue(), gh
 
+    def test_end_requires_this_round_even_when_the_head_is_unchanged(self):
+        repo = "sample/product"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                patch.object(ledger, "repo_slug", return_value=repo), patch.object(ledger, "publication_blocker") as gate:
+            gate.return_value = None
+            scope, report = Path(tmp) / "scope.json", Path(tmp) / "report.json"
+            scope.write_text("[17]")
+            scope.with_name("scope.related.json").write_text("[]")
+            item = assessment()
+            report.write_text(json.dumps([{"repository": repo, "state": "OPEN", "number": 17, "head": item["head"],
+                                           "handoffs": {"coverage": "complete", "unhandled": 0}}]))
+            ledger.record_assessment("previous", item, repo)
+            rid = ledger.round_start("main", repo)
+            end = ["ledger.py", "end", rid, "--scope", str(scope), "--report", str(report)]
+            with patch.object(sys, "argv", end), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                ledger.main()
+            bundle = Path(tmp) / "bundle.json"
+            bundle.write_text(json.dumps({"repository": repo, "assessments": [item]}))
+            with patch.object(sys, "argv", ["ledger.py", "record", rid, str(bundle)]), self.assertRaises(SystemExit):
+                ledger.main()
+            # Historical ledgers may already contain a plain copy under the new round ID.
+            ledger.record_assessment(rid, item, repo)
+            with patch.object(sys, "argv", end), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                ledger.main()
+            ledger.record_assessment(rid, assessment(assessed_at=rid), repo)
+            with patch.object(sys, "argv", end), contextlib.redirect_stdout(io.StringIO()):
+                ledger.main()
+            self.assertEqual(ledger.last_round("main", repo)["round"], rid)
+
     def test_an_assessment_saved_in_this_round_is_not_called_an_earlier_round(self):
         raw, record = fixture()
         head, moved = record["head"], "e" * 40
@@ -572,6 +602,51 @@ class ReportTests(unittest.TestCase):
         record["verdict"] = "NEEDS_REVIEW"
         self.assertNotIn("Another eligible approver", render([record], "main", assessments=proposals))
 
+    def test_scoped_coverage_counts_local_work_not_posts_or_merge_state(self):
+        raw, record = fixture()
+        repo, head = record["repository"], record["head"]
+        opened = {**raw["pr"], "id": "PR_482", "state": "OPEN", "isDraft": False, "reviews": [],
+                  "reviewDecision": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED", "mergedAt": None}
+        merged = {**opened, "number": 483, "state": "MERGED", "mergedAt": REVISION}
+        closed = {**opened, "number": 484, "state": "CLOSED", "reviews": raw["pr"]["reviews"]}
+        draft = {**opened, "number": 485, "isDraft": True}
+        late = {**opened, "number": 486}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp):
+            scope = Path(tmp) / "scope.json"
+            scope.write_text("[482, 483, 484, 485]")
+            first = ledger.round_start("main", repo)
+            for number in (483, 484):
+                ledger.record_assessment(first, assessment(number, head=head), repo)
+            rid = ledger.round_start("main", repo)
+            ledger.record_assessment(rid, assessment(482, head=head, assessed_at=rid), repo)
+            item = ledger.assessments(repo)[483]
+            inputs = item["evidence_inputs"]
+            live = {**inputs, "base": item["base"], "conflicting": False, "requests": {"coverage": "complete", "unhandled": 0}}
+            carried = reapprove.carry(item, {"approved": head, "head": head}, live, policy=inputs["policy"], discussion=([], []))
+            bundle = Path(tmp) / "bundle.json"
+            bundle.write_text(json.dumps({"repository": repo, "assessments": [carried]}))
+            with patch.object(ledger, "repo_slug", return_value=repo), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(sys, "argv", ["ledger.py", "record", rid, str(bundle)]):
+                ledger.main()
+            rows, errors, _ = self.collect([[opened, late], [merged], opened, merged, closed, draft], raw,
+                                          argv=("--since", "2000-01-01T00:00:00Z", "--scope", str(scope)), real_ledger=True)
+            next_round = ledger.round_start("main", repo)
+            with patch.object(ledger, "repo_slug", return_value=repo), self.assertRaises(SystemExit), \
+                    patch.object(sys, "argv", ["ledger.py", "record", next_round, str(bundle)]):
+                ledger.main()
+        self.assertEqual({n: r["coverage"] for n, r in rows.items() if r["in_scope"]},
+                         {482: "fresh", 483: "revalidated", 484: "unreviewed", 485: "unreviewed"})
+        self.assertTrue(rows[484]["reviews"])
+        totals = "4 scoped: 1 fresh, 1 revalidated, 2 unreviewed"
+        self.assertIn(totals, errors)
+        records = list(rows.values())
+        for output in (render(records, "main"), render_round.summary_markdown(records)):
+            self.assertIn(totals, output)
+            self.assertIn("#484", output)
+            self.assertEqual(output.count("Round coverage: unreviewed"), 2)
+            self.assertEqual(output.count("Round coverage: revalidated"), 1)
+            self.assertEqual(output.count("Round coverage: fresh"), 1)
+
     def test_scope_marks_late_prs_and_a_pr_that_returned_to_draft(self):
         raw, _ = fixture()
         opened = {**raw["pr"], "id": "PR_482", "isDraft": False, "reviewDecision": "REVIEW_REQUIRED",
@@ -659,6 +734,18 @@ class ReportTests(unittest.TestCase):
         # Report JSON written before this field existed renders without a guess.
         _, record = fixture()
         self.assertNotIn(label, render([record], "main").replace("&#x27;", "'"))
+
+    def test_consecutive_rounds_do_not_share_an_id_or_close_each_other(self):
+        repo = "sample/product"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                patch.object(ledger, "_now", return_value=REVISION):
+            first = ledger.round_start("main", repo)
+            second = ledger.round_start("main", repo)
+            self.assertNotEqual(first, second)
+            self.assertEqual(ledger.open_round("main", repo)["round"], second)
+            ledger.round_end(first, [], repo, reconciliation=[])
+            self.assertEqual(ledger.open_round("main", repo)["round"], second)
+            self.assertEqual(ledger.last_round("main", repo)["round"], first)
 
     def test_open_round_start_bounds_the_report_before_the_clock_fallback(self):
         raw, _ = fixture()

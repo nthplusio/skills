@@ -170,6 +170,24 @@ class OwnerDecisionTests(unittest.TestCase):
         self.shared("shown", ident, "--where", "thread-1")
         self.assertEqual(self.cli(*argv)[1], 0)
 
+    def test_disputed_push_stops_only_the_bound_action(self):
+        from decision_fixtures import authority, HEAD
+        permission = authority(level="moderate", prs=(17, 18))
+        key = f"write:owner/repo:17:push-fix:{HEAD}"
+        ident = self.ask("accept " + key, key)
+        def check(n=17, head=HEAD):
+            ledger.check_authority(permission, "owner/repo", n, "push-fix", head=head)
+        check()
+        with self.assertRaisesRegex(ValueError, "head"):
+            check(head="d" * 40)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(ledger.decisions.main(["answer", ident, "--source", "owner", "--where", "message-3",
+                                                       "--ruling", "reject " + key]), 0)
+        with self.assertRaisesRegex(ValueError, ident):
+            check()
+        check(18)
+        ledger.check_authority(permission, "owner/repo", 17, "comment", head=HEAD)
+
     def test_consultation_cannot_authorize_a_pr_until_a_distinct_owner_reply(self):
         self.save(adr_gated(17))
         ident = self.ask()

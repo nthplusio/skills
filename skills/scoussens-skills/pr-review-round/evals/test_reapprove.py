@@ -16,10 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import freshness
 import ledger
 import reapprove
+import review_requests
 from decision_fixtures import assessment, REVISION
 from review_config import resolve
 
-LIVE = {"base": "c" * 40, "forge": "2026-11-12T09:00:00Z", "target": {"ref": "main", "sha": "c" * 40}}
+LIVE = {"base": "c" * 40, "forge": "2026-11-12T09:00:00Z", "target": {"ref": "main", "sha": "c" * 40},
+        "conflicting": False, "issues": "issue-revision-1", "requests": {"coverage": "complete", "unhandled": 0}}
 
 
 class Repository:
@@ -175,6 +177,27 @@ class CarryTests(unittest.TestCase):
         carried = self.carry(assessment(kind="code", owner="Author"))
         self.assertEqual([d["owner"] for d in ledger.unresolved(carried)], ["Author"])
 
+    def test_revalidation_checks_even_an_unchanged_head_and_preserves_the_first_review(self):
+        earlier = assessment(round="2026-11-10T00:00:00Z")
+        first = self.carry(earlier)
+        same = {"approved": self.H, "head": self.H, "steps": []}
+        def again(**changes):
+            return reapprove.carry(first, same, {**LIVE, **changes}, policy=resolve(".")["revision"],
+                                   discussion=([], []), at=LIVE["forge"])
+        carried = again()
+        self.assertEqual(carried["carried"]["origin"], {k: earlier[k] for k in ("round", "head", "assessed_at")})
+        self.assertEqual(carried["assessed_at"], REVISION)
+        saved = {**carried, "round": LIVE["forge"]}
+        self.assertEqual(ledger.coverage_status(saved, LIVE["forge"], self.H), "revalidated")
+        for changes in ({"conflicting": True}, {"conflicting": None}, {"issues": "new"},
+                        {"requests": {"coverage": "unknown"}}, {"requests": {"coverage": "complete", "unhandled": 1}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                again(**changes)
+        first["decisions"][0].update(kind="decision", waiver={"decision_id": "D7", "actor": "Owner", "source": "yes",
+                                        "scope": "PR", "at": REVISION, "criterion": first["decisions"][0]["criterion"]})
+        with patch.object(ledger, "owner_answer", side_effect=ValueError), self.assertRaisesRegex(ValueError, "ruling"):
+            again()
+
     def test_a_carried_record_must_name_its_check_and_heads(self):
         carried = self.carry(assessment())
         for broken in ({**carried, "carried": {**carried["carried"], "head": "e" * 40}},
@@ -202,6 +225,7 @@ class CarryCommandTests(unittest.TestCase):
         """Carry the assessment at the feature commit to the live head; returns (code, stdout, stderr)."""
         head, tip = self.repo.head(), self.repo.git("rev-parse", "main")
         item = assessment(17, head=self.repo.approved, base=self.repo.git("rev-parse", "main~0"))
+        item["evidence_inputs"]["issues"] = ledger.ticket_revision({})
         if head == self.repo.approved:  # nothing pushed: the base did not move either
             item["base"] = tip
             item["evidence_inputs"] = {**item["evidence_inputs"], "target": {"ref": "main", "sha": tip}}
@@ -215,8 +239,11 @@ class CarryCommandTests(unittest.TestCase):
         argv = ["reapprove.py", "17", "--repo", "owner/repo", "--carry", str(path), *(["--read", read] if read else [])]
         with patch.object(sys, "argv", argv), patch.dict(os.environ, XDG_STATE_HOME=str(self.state)), \
                 patch.object(reapprove, "_api", side_effect=api), patch.object(freshness, "_api", side_effect=api), \
+                patch.object(review_requests, "collect", return_value={"requestedReviewers": [], "pr": {}, "timeline": timeline}), \
+                patch.object(ledger, "me", return_value="reviewer"), \
                 patch.object(reapprove, "target_state", return_value={"ref": "main", "sha": tip}), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ledger.record_assessment(REVISION, item, "owner/repo")
             code = reapprove.main()
         return code, out.getvalue(), err.getvalue()
 

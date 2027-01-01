@@ -16,7 +16,7 @@ from string import Template
 
 from md_to_html import render as markdown
 from pr_history import format_time, render as history_html
-from ledger import (DECISIONS, RELATIONS, RESULTS, assessment_current, current_decisions, marker_current,
+from ledger import (DECISIONS, RELATIONS, RESULTS, assessment_current, coverage_summary, current_decisions, marker_current,
                     reference_results, unresolved, validate_assessment, waiting as waiting_on_owner)
 from stacks import label as stack_label
 
@@ -167,17 +167,26 @@ def reviewed_label(record, proposal, timezone):
     return "not reviewed"
 
 
+def coverage_label(row):
+    if row.get("in_scope") is False:
+        return "Outside scope"
+    if not row.get("in_scope"):
+        return ""
+    return "Round coverage: " + row.get("coverage", "unreviewed")
+
+
 def summary_markdown(records, assessments=None, timezone="UTC"):
     """The chat summary, grouped by outcome, from the same records as the page."""
     proposals = {a["number"]: a for a in (assessments or {}).get("assessments", [])}
     groups = {"Merged": [], "Queued, not merged": [], "Approved, not merged": [], "Changes requested": [],
-              "Needs review": []}
+              "Needs review": [], "Returned to draft": [], "Closed": []}
     failing = []
     for r in records:
         v = r["verdict"]
         group = ("Merged" if v == "MERGED" else "Queued, not merged" if v == "APPROVED_QUEUED"
                  else "Approved, not merged" if v.startswith("APPROVED") else "Changes requested"
-                 if "CHANGES_REQUESTED" in v else None if v == "CLOSED" else "Needs review")
+                 if "CHANGES_REQUESTED" in v else "Closed" if v == "CLOSED" else "Returned to draft" if v == "DRAFT"
+                 else "Needs review")
         proposal = proposals.get(r["number"]) or r.get("assessment")
         what = r.get("summary") or r["title"]
         if proposal:
@@ -188,9 +197,9 @@ def summary_markdown(records, assessments=None, timezone="UTC"):
             if bad and r["state"] == "OPEN":
                 failing.append(f'#{r["number"]} ' + ", ".join(ref_label(n) for n in bad))
         when = reviewed_label(r, proposal, timezone)
-        if group:
-            groups[group].append(f'- [#{r["number"]}]({r["url"]}) ({when}) {what}')
-    lines = []
+        label = coverage_label(r)
+        groups[group].append(f'- [#{r["number"]}]({r["url"]}) ({when}) ' + (f'{label} · ' if label else '') + what)
+    lines = [f"**{coverage_summary(records)}**", ""] if any(r.get("in_scope") is not None for r in records) else []
     for name, rows in groups.items():
         if rows:
             lines += [f"**{name} · {len(rows)}**", *rows, ""]
@@ -366,10 +375,15 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
                                  f'<code>{escape(moved["to"])}</code>. Information, not a gap: each assessment\'s '
                                  'freshness decides whether it still holds.</p>')
         if record.get("merge_review_gap"):
-            status = "Merged head has no saved local assessment"
+            status = "Merged head has no saved local assessment before merge"
             owner = "Maintainer to reconcile saved records and linked assessments. Missing local records do not establish missing review."
         merged_evidence = record.get("merge_evidence")
         if merged_evidence:
+            if not merged_evidence.get("landing_requests"):
+                request_notes.append('<p>No round landing request recorded before merge.</p>')
+            for key, label in (("open_at_merge", "Open at merge"), ("later_findings", "After merge")):
+                for finding in merged_evidence.get(key, []):
+                    request_notes.append(f'<p>{label}: {escape(finding)}</p>')
             request_notes.append('<p>Merge evidence · Observed reviews are not acceptance certification or landing authority.</p>')
             if merged_evidence["review_coverage"] == "unknown":
                 request_notes.append('<p>Exact-head review coverage unknown.</p>')
@@ -462,6 +476,8 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
             request_summary += ' · ' + gate["owner"] + ': ' + gate["reason"]
         if record.get("stack"):
             request_summary += ' · ' + stack_label(record["stack"], number)
+        if coverage_label(record):
+            request_summary = coverage_label(record) + ' · ' + request_summary
         rows.append(f'<article class="pr-row" data-pr="{number}"><div class="row-heading">'
                     f'<h2><a href="{escape(url, quote=True)}">#{number}</a> {escape(summary)}</h2>'
                     f'<span class="verdict">{escape(status)}</span></div>'
@@ -503,6 +519,8 @@ def render(records, base, timezone="UTC", assessments=None, compact=False, fold=
         bounded=("Changes with nothing open show one line; full history is linked, not embedded, to meet the report "
                  "budget." if fold else "Full history is linked, not embedded, to meet the report budget."
                  if compact else ""),
+        noun="change" if len(records) == 1 else "changes",
+        coverage=f'<p>{coverage_summary(records)}</p>' if any(r.get("in_scope") is not None for r in records) else "",
         synthesis=f'<p>{escape(assessments["synthesis"])}</p>' if not compact and assessments and assessments.get("synthesis") else "",
         history_css=(assets / "pr-history.css").read_text())
     if len(result.encode("utf-8")) > REPORT_BUDGET:
