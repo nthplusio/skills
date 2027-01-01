@@ -277,20 +277,39 @@ def record_history(run, top, revision, head, records, generated):
         value = git(records.root, "--no-replace-objects", "cat-file", "blob", f"{commit}:./{name}")
         return value.encode() if value is not None else None
 
-    def same_rulings(data):
+    def same_rulings(commit):
+        data = blob(commit, records.ledger)
         if not data:
             return False
         ledger = json.loads(data)
-        return not decisions.ledger_problems(ledger) and all(
+        if decisions.split(ledger):
+            found = [blob(commit, name) for name in sorted(records.rulings)]
+            if not found or not all(found):
+                return False
+            found = [json.loads(record) for record in found]
+            broken = any(map(decisions.record_problems, found))
+            ledger = {"entries": [] if broken else [decisions.entry_from(record) for record in found]}
+        else:
+            broken = decisions.ledger_problems(ledger)
+        return not broken and all(
             quality.fingerprint(ledger, i) == quality.fingerprint(run.ledger, i) for i in records.ids)
+
+    def ledger_file(name):
+        """Whether name is part of the ledger. At version 8 that includes the records of decisions this run does
+        not cite, as one file holds every entry at version 7."""
+        return name == records.ledger or bool(
+            records.rulings and Path(name).parent == Path(records.ledger).with_suffix("")
+            and decisions.RECORD_NAME.match(Path(name).name))
 
     if records.current != generated and not records.consolidated and records.current != blob(head, records.plan):
         return False
     if head == revision:
         return not records.consolidated
     chain = git(top, "--no-replace-objects", "rev-list", "--parents", "--first-parent", f"{revision}..{head}", "--")
-    if not chain or (records.ledger and blob(head, records.ledger) != records.read(records.ledger)):
+    if not chain or any(blob(head, name) != records.read(name) for name in records.files if ledger_file(name)):
         return False
+    prefix = records.root.relative_to(top).as_posix()
+    prefix = "" if prefix == "." else prefix + "/"
     paths = {(records.root / name).relative_to(top).as_posix(): name for name in records.files}
     expected = head
     saw_outcome = False
@@ -309,25 +328,26 @@ def record_history(run, top, revision, head, records, generated):
         changed = {}
         for header, path in zip(parts[::2], parts[1::2]):
             fields = header.split()  # old mode, new mode, old blob, new blob, status
-            if len(fields) != 5 or fields[0] not in (":000000", ":100644") or fields[1] != "100644" or path not in paths:
+            name = paths.get(path) or (path[len(prefix):] if path.startswith(prefix) and ledger_file(path[len(prefix):])
+                                       else None)
+            if len(fields) != 5 or fields[0] not in (":000000", ":100644") or fields[1] != "100644" or not name:
                 return False
-            name = paths[path]
             if name in records.adrs and fields[4] != "A":
                 return False
             changed[name] = blob(commit, name)
-        if records.ledger in changed and not same_rulings(changed[records.ledger]):
+        if any(map(ledger_file, changed)) and not same_rulings(commit):
             return False
         if records.plan in changed and changed[records.plan] != generated:
             # Only one transition from a committed active plan to its outcome, with new ADRs alongside it.
             if (saw_outcome or not records.consolidated or changed[records.plan] != records.current
                     or changed.keys() - {records.plan} - records.adrs or blob(parent, records.plan) != generated
-                    or (records.ledger and not same_rulings(blob(parent, records.ledger)))
+                    or (records.ledger and not same_rulings(parent))
                     or any(blob(parent, name) != records.read(name) for name in records.notes)
                     or any(blob(commit, name) != records.read(name) for name in records.adrs)):
                 return False
             saw_outcome = True
         else:
-            if changed.keys() - {records.plan, records.ledger} - records.notes:
+            if any(name != records.plan and not ledger_file(name) for name in changed.keys() - records.notes):
                 return False
             if any(changed[name] != records.read(name) for name in changed.keys() & records.notes):
                 return False

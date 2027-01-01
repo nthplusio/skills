@@ -87,7 +87,8 @@ def read_ledger(path: str | None = None) -> dict:
     """The decisions a record shows, read through decisions.py: the ledger's path, its entries, counts, summary
     line and open asks, under `notes` the path of each entry's notes file that exists, never its content, the
     ledger's own `notesPublished` address and named `links`, and under `priority` the open asks in the order
-    decisions.py ranks them, each with its place and the reason for it.
+    decisions.py ranks them, each with its place and the reason for it. `inRecords` says whether the ledger keeps
+    one record per decision, as a new one does, and so confirms words the owner gave with a To confirm line.
     Raises decisions.Refusal when there is no ledger to read or it is not one."""
     decisions = decisions_module()
     where = decisions.ledger_path(argparse.Namespace(ledger=path))
@@ -99,6 +100,7 @@ def read_ledger(path: str | None = None) -> dict:
             notes[e["id"]] = decisions.shown_from_root(file, where)
     owed, missing = decisions.follow_ups(ledger)
     return {"path": str(where), "published": ledger["published"], "entries": ledger["entries"],
+            "inRecords": not where.exists() or decisions.in_records(where),
             "publication": decisions.publication_status(ledger, where), "followUps": owed, "missingLinks": missing,
             "counts": decisions.counts(ledger), "summary": decisions.summary_line(ledger, where),
             "open": decisions.open_asks(ledger, where), "notes": notes, "notesPublished": ledger["notesPublished"],
@@ -264,53 +266,64 @@ def parse(text: str) -> dict:
     return record
 
 
-# The flags of `decisions.py add` that an ask takes from a decision written in an older record: its Context becomes
-# --why and --now, each of its Options one --option, its Recommendation --recommend and --because, and its Why
-# --tradeoff.
-ASK_FLAGS = ('--recommend "<the letter of the Option its Recommendation picks>" '
-             '--because "<why its Recommendation picks that one>" '
-             '--why "<its Context: what made this a question and who raised it>" '
-             '--now "<its Context: where things stand today>" '
-             '--option "<its first Option, without its letter>" '
-             '--option "<its next Option; one --option each>" '
-             '--tradeoff "<its Why: what the recommendation gives up>"')
+# What the form of an ask takes from a decision written in an older record: each field and where it comes from.
+ASK_FILL = ('why "<its Context: what made this a question and who raised it>", '
+            'now "<its Context: where things stand today>", '
+            'options "<two or more: each of its Options, without its letter, as a text and a then>", '
+            'recommended "<on the option its Recommendation picks: because from it, gives_up from its Why>"')
+# How the messages of check say to record a decision.
+WRITE_FORM = ("python3 -B <this skill>/scripts/decisions.py new --template choice|approval|action|decided, fill it, "
+              "then submit <form file>")
 NOTES_STEP = "decisions.py notes <the id it printed>"
 
 
-def ledger_command(item: dict, record_name: str = "<this record>") -> str:
+def on_a_form(template: str, fields: str, closing: str) -> str:
+    """The commands that write a decision on a form and save it: closing says what saves the filled form."""
+    return (f"decisions.py new --template {template} > <form file>, fill {fields}, then decisions.py {closing}")
+
+
+def ledger_command(item: dict, record_name: str = "<this record>", in_records: bool = True) -> str:
     """How to move one decision written in an older record into the ledger, dated as the record dates it. An
-    item still open becomes an ask with the fields of its card. A closed one, ruled, vetoed or stopped, goes in
-    with `import` as what was decided and how it closed, since nobody rules on it again. An item's Sources checked
-    go in the entry's notes file, which NOTES_STEP, when it is the last command, creates and prints."""
+    item still open becomes an ask written on a form. A closed one, ruled, vetoed or stopped, goes in with
+    `import`, a filled form and how it closed. The owner's words on the direction form are a reading, so on a
+    ledger in records the last step shows its line. An item's Sources checked go in the entry's notes file,
+    which NOTES_STEP, when it is the last command, creates and prints."""
     title = re.sub(r"\s*\((research|decided by me)[^)]*\)\s*:?$|:$", "", item["title"]).replace('"', "'")
     date = re.search(DATE, item["text"])
     at = f"--at {date.group()}T12:00:00+00:00" if date else "--at <when, such as 2026-11-05T12:00:00+00:00>"
-    words = f'--ruling "<the owner\'s own words>" {at} --where "<where the owner said it>"'
+    where = '--where "<where the owner said it>"'
+    words = f'--ruling "<the owner\'s own words>" {at} {where}'
+    dropped = f'--withdrawn "<why, and what replaced it>" {at}'
     section = item["section"]
     # decisions.py refuses an ask whose question does not end with a question mark
     asked = title if title.endswith(("?", "\uff1f")) else f"<{title}, as a question ending with a question mark>"
-    ask = f'decisions.py add --question "{asked}" {ASK_FLAGS}'
     notes = (f", then {NOTES_STEP}"
              if "sources" in item["fields"] or re.search(r"\bsources:", item["text"], re.I) else "")
+    ask = (f'question "{asked}", {ASK_FILL}, blocks "<each thing its Holding up names; none if nothing>"')
+    decided = (f'decided "{title}", by "<who chose: research or the editor>", why "<why, in a sentence>", '
+               'undo "<how to undo it>"')
     if section == "needs" and not item["checked"]:
-        return f'{ask} --block "<each thing its Holding up names, one --block each>"{notes}'
+        return on_a_form("choice", ask, f"submit <form file>{notes}")
     if section in ("needs", "approved"):
-        return f'decisions.py import --question "{title}" {words}{notes}'
+        said = (f'words "<the owner\'s own words>", where "<where the owner said it>", '
+                f'holds "<what now holds about {title}, in one sentence>"')
+        shown = (', then decisions.py shown <the id it printed> --where "<the reply that showed the owner its To '
+                 'confirm line>"' if in_records else "")
+        return on_a_form("direction", said, f"import <form file> {at}{shown}{notes}")
     if section == "research":
         if re.search(r"\bveto(ed)?\b.*" + DATE, item["text"], re.I):
-            return f'decisions.py import --kind decided --question "{title}" {words}{notes}'
-        return (f'decisions.py add --kind decided --question "{title}" --why "<who chose, research or the editor, '
-                f'and why, in a sentence>" {at}{notes}')
-    return f'decisions.py import --question "{title}" --withdrawn "<why, and what replaced it>" {at}{notes}'
+            return on_a_form("decided", decided, f"import <form file> {words}{notes}")
+        return on_a_form("decided", decided, f"submit <form file> {at}{notes}")
+    return on_a_form("choice", ask, f"import <form file> {dropped}{notes}")
 
 
-def legacy_problems(record: dict, record_name: str = "<this record>") -> list[str]:
+def legacy_problems(record: dict, record_name: str = "<this record>", in_records: bool = True) -> list[str]:
     """Owner decisions written in the record, which belong in the ledger, each with how to move it."""
     out = []
     for it in record["items"]:
         label = f"line {it['line']} \"{it['title']}\""
         if it["section"] in LEGACY:
-            command = ledger_command(it, record_name)
+            command = ledger_command(it, record_name, in_records)
             after = ("put its Sources checked in the notes file the last command prints, then"
                      if command.endswith(NOTES_STEP) else "then")
             out.append(f"{label}: a decision under {TITLES[it['section']]} belongs in the decisions ledger; with "
@@ -328,11 +341,18 @@ def legacy_problems(record: dict, record_name: str = "<this record>") -> list[st
         if history_kind(row) == "ruling":
             date = plain(row.get("date", ""))
             at = f"--at {date}T12:00:00+00:00" if re.fullmatch(DATE, date) else "--at <when>"
+            answer = f"decisions.py answer <id> {at} --source owner --where <message> --ruling <their words>"
+            veto = f"veto <id> {at} --where <message> --ruling <their words>"
+            missing = ("fill decisions.py new --template direction with their words, where and what holds, then "
+                       f"run decisions.py import <form file> {at}")
+            if in_records:
+                answer += (' (words that do more than pick one option also take --choice <a letter, or other> '
+                           '--holds "<what now holds>"; then show the line it prints and run decisions.py shown <id> '
+                           '--where <that reply>)')
+                missing += " and show its line the same way"
             out.append(f'Done row "{plain(row.get("what", ""))[:50]}": rulings are in the ledger; record it on the '
-                       f"decision it settled with decisions.py answer <id> {at} --source owner --where <message> "
-                       f"--ruling <their words> or veto <id> {at} (if the ledger "
-                       f"lacks the decision, record it closed with decisions.py import --question \"<what was "
-                       f"decided>\" --ruling \"<the owner's own words>\" {at}), then delete this row")
+                       f"decision it settled with {answer} or {veto} (if the ledger lacks the decision, {missing}), "
+                       "then delete this row")
     return out
 
 
@@ -355,8 +375,8 @@ OLD_RULE = re.compile(r"\*\*needs\b|decided by me|answered by research", re.I)
 NEW_RULE = ("Only a question the sources cannot settle goes to <Owner>, as an ask in the decisions ledger with what "
             "it is holding up and the sources checked in its notes file. <Editor> decides reversible, in-scope "
             "questions itself and records them in the ledger as choices open to <Owner>'s veto.")
-NEXT = ("record the decision in the ledger with python3 -B <this skill>/scripts/decisions.py add and refer to it by "
-        "id, as in \"held on D4\", or reword the line if it is not a decision")
+NEXT = (f"record the decision in the ledger with {WRITE_FORM}, and refer to it by id, as in \"held on D4\", or "
+        "reword the line if it is not a decision")
 
 
 def visible(text: str) -> str:
@@ -409,14 +429,14 @@ def line_problems(record: dict, ledger: dict | None = None) -> list[str]:
     paragraph = []   # the Decisions section's lines of prose, until its first blank line
     closed = False
     decisions_message = ("the Decisions section holds only the paragraph naming the ledger; record this in the "
-                         "ledger with python3 -B <this skill>/scripts/decisions.py add (answer, veto or withdraw it "
-                         "there if it is settled), then delete it from the record")
+                         f"ledger with {WRITE_FORM} (answer, veto or withdraw it there if it is settled), then "
+                         "delete it from the record")
     for entry in record["lines"]:
         n, section, line = entry["n"], entry["section"], entry["text"]
         label = f"line {n} \"{plain(MARKERS.sub('', line))[:50]}\""
         for ident in sorted(set(DECISION_ID.findall(visible(line))) - held, key=lambda i: int(i[1:])):
             out.append(f"{label}: cites {ident}, which the decisions ledger does not hold; record the decision with "
-                       "python3 -B <this skill>/scripts/decisions.py add and cite the id it prints, or correct the id")
+                       f"{WRITE_FORM}, and cite the id it prints, or correct the id")
         if "heading" in entry:
             kind = entry["heading"]
             if kind == "title" and not re.fullmatch(r"# .+: work done and remaining", line.strip()):
@@ -451,7 +471,7 @@ def line_problems(record: dict, ledger: dict | None = None) -> list[str]:
             if n in starts or indented:
                 continue
             out.append(f"{label}: under {TITLES[section]}, which held decisions before the ledger; record it with "
-                       "python3 -B <this skill>/scripts/decisions.py add, then delete it and the heading")
+                       f"{WRITE_FORM}, then delete it and the heading")
             flagged = True
             continue
         if section == "questions" and OLD_RULE.search(line):
@@ -478,11 +498,12 @@ def ledger_problems(ledger: dict) -> list[str]:
     """Open asks recorded before cards had fields, which the owner cannot rule from. decisions.py refuses an
     incomplete or over-long ask when it is written, so a card with fields needs no check here."""
     return [f"{e['id']} \"{e['question'][:60]}\": open ask was recorded before cards had fields, so its card lacks "
-            f"them; give it its fields with decisions.py {'replace' if e['shown'] else 'edit'} {e['id']} "
-            "--recommend and --because, --why, --now and one "
-            "--option for each alternative (or --recommendation and one --step for each step only the owner can take), "
-            "then show the "
-            f"owner what decisions.py card {'<new id>' if e['shown'] else e['id']} prints"
+            "them; give it its fields with python3 -B <this skill>/scripts/decisions.py, run decisions.py new --from "
+            f"{e['id']} > <form file>, fill why \"<what raised it>\", now \"<where things stand>\", options \"<two or "
+            "more, each with any then the form asks>\", recommended \"<because, on the option "
+            "it recommends>\" (for a step only the owner can take, fill new --template action instead), then "
+            f"decisions.py {'replace' if e['shown'] else 'edit'} {e['id']} <form file>, then show the owner what "
+            f"decisions.py card {'<new id>' if e['shown'] else e['id']} prints"
             for e in ledger["entries"] if e["status"] == "open" and e["legacy"]]
 
 
@@ -500,7 +521,7 @@ def problems(record: dict, ledger: dict | None = None, record_name: str = "<this
                 "(references/document.md#decisions)" if kind == "decisions" else ""))
     for where in record["tables_with_chips"]:
         out.append(f"dropdown chip inside a table under {where}; use a plain State column")
-    out += legacy_problems(record, record_name)
+    out += legacy_problems(record, record_name, ledger is None or ledger.get("inRecords", True))
     out += line_problems(record, ledger)
     for row in record["done"]:
         kind = plain(row.get("kind", "")).lower()
@@ -696,13 +717,16 @@ def overview(record: dict, ledger: dict | None = None) -> str:
 
     def question_summary(e, linked_title=False):
         hold = ", ".join(one_line(b) for b in e["blocks"]) or "nothing yet"
-        rec = spell_option(one_line(e["recommendation"]), e["options"])
+        said = plain(spell_option(one_line(e["recommendation"]), e["options"]))
+        none = decisions_module().NO_RECOMMENDATION + " "  # what follows it is why nothing is recommended
+        advice = f"No recommendation: {said.removeprefix(none)}" if said.startswith(none) else \
+            f"Recommended: {said or 'No recommendation yet.'}"
         title = html.escape(title_of(e))
         if linked_title:
             title = f'<button type="button" class="card-link" data-target="decision-{e["id"]}">{title}</button>'
         return (
             f'<span class="ask"><strong>{title}</strong>'
-            f'<span class="rec">Recommended: {html.escape(first_sentence(plain(rec))) if plain(rec) else "No recommendation yet."}</span></span>'
+            f'<span class="rec">{html.escape(advice)}</span></span>'
             f'<span class="hold"><span class="lbl">Holding up</span>{html.escape(one_line(hold, 160))}</span>'
         )
 

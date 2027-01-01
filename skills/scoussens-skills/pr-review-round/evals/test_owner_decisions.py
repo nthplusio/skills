@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,9 @@ from decision_fixtures import assessment
 from test_report import fixture
 
 WORDS = "accept adr:183"
+SKILL_TEXT = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+LEDGER = Path(".nthplusio-skills/decisions.json")
+VERSION_7 = {"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1, "entries": []}
 
 
 def adr_gated(number, *others, head="a" * 40, base="b" * 40):
@@ -37,6 +42,14 @@ def evidence_gap():
 
 
 class OwnerDecisionTests(unittest.TestCase):
+    """On a ledger a project already keeps at version 7."""
+
+    VERSION = 7
+
+    def start(self):
+        LEDGER.parent.mkdir()
+        LEDGER.write_text(json.dumps(VERSION_7))
+
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
@@ -55,6 +68,32 @@ class OwnerDecisionTests(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(state.name)
         Path(".git").mkdir()
+        self.start()
+
+    def reads(self, ident, words):
+        """Whether the ledger takes the words only as a reading: at version 8, anything but a letter pick."""
+        return self.VERSION == 8 and not re.fullmatch(rf"{ident}\s*[ab]", words)
+
+    def recording(self, ident, words, where):
+        """The command SKILL.md gives to record the owner's words on this ledger."""
+        command = re.search(r"`decisions\.py (answer <ID> [^`]*)`", SKILL_TEXT)[1]
+        if self.reads(ident, words):
+            added = re.search(r"add `(--choice[^`]*)`", SKILL_TEXT)
+            command += " " + added[1] if added else ""
+        named = {"<ID>": ident, "<message>": where, "<excerpt>": words, "<what now holds>": f"{words}.",
+                 "<the letter of the option whose action they named>": "a" if words.startswith("accept") else "b"}
+        for placeholder, value in named.items():
+            command = command.replace(f'"{placeholder}"', placeholder).replace(placeholder, shlex.quote(value))
+        return shlex.split(command)
+
+    def answer(self, ident, words, where):
+        said = self.shared(*self.recording(ident, words, where))
+        if self.reads(ident, words):
+            self.assertIn("To confirm", said)
+            self.shared("shown", ident, "--where", "thread-1")
+
+    def entries(self):
+        return ledger.decisions.load(ledger.decisions.default_path())["entries"]
 
     def shared(self, *args):
         output = io.StringIO()
@@ -63,13 +102,17 @@ class OwnerDecisionTests(unittest.TestCase):
         return output.getvalue().strip()
 
     def ask(self, words=None, key="adr:183"):
-        ident = self.shared("add", "--kind", "ask", "--question", "Accept ADR 183?", "--recommend", "a", "--because", WORDS,
-                            "--why", "The author needs a ruling.", "--now", "Review is blocked.",
-                            "--block", f"review:{key}", "--option", "accept: unblock", "--option", "reject: keep blocked")
+        form = Path(self.files) / "ask.json"
+        form.write_text(json.dumps({
+            "template": "approval", "question": "Accept ADR 183?", "why": "The author needs a ruling.",
+            "now": "Review is blocked.", "blocks": [f"review:{key}"],
+            "options": [{"text": "accept: unblock", "recommended": {"because": WORDS}},
+                        {"text": "reject: keep blocked"}]}))
+        ident = self.shared("submit", str(form))
         self.publish()
         self.shared("shown", ident, "--where", "thread-1")
         if words:
-            self.shared("answer", ident, "--source", "owner", "--where", "message-2", "--ruling", words)
+            self.answer(ident, words, "message-2")
         return ident
 
     def publish(self):
@@ -113,9 +156,12 @@ class OwnerDecisionTests(unittest.TestCase):
         self.save(adr_gated(17))
         ident = self.ask(WORDS)
         path = ledger.decisions.default_path()
-        shared = json.loads(path.read_text())
-        shared["entries"][0]["shown"]["where"] = "Claimed for delivery; no receipt yet"  # as ledgers saved before the check
-        path.write_text(json.dumps(shared))
+        if ledger.decisions.in_records(path):
+            path = path.with_suffix("") / f"{ident}.json"
+        saved = json.loads(path.read_text())
+        entry = saved if "shown" in saved else saved["entries"][0]
+        entry["shown"]["where"] = "Claimed for delivery; no receipt yet"  # as ledgers saved before the check
+        path.write_text(json.dumps(saved))
         argv = ("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
         out, code = self.cli(*argv)
         self.assertNotEqual(code, 0)
@@ -131,11 +177,10 @@ class OwnerDecisionTests(unittest.TestCase):
         argv = ("decide", "adr:183", "--answer", "accept", "--decision-id", ident)
         for source in ("message-3", "owner reply 03", "reviewer reply 4", "the security specialist"):
             with contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertNotEqual(ledger.decisions.main(["answer", ident, "--source", "owner", "--where", source,
-                                                          "--ruling", WORDS]), 0)
+                self.assertNotEqual(ledger.decisions.main(self.recording(ident, WORDS, source)), 0)
             self.assertIn("separate owner message", err.getvalue())
             self.assertNotEqual(self.cli(*argv)[1], 0)
-        self.shared("answer", ident, "--source", "owner", "--where", "message-5", "--ruling", WORDS)
+        self.answer(ident, WORDS, "message-5")
         self.publish()
         page = ledger.decisions.default_path().with_suffix(".md").read_text()
         self.assertIn("Consulted Reviewer at message-3", page)
@@ -373,6 +418,26 @@ class OwnerDecisionTests(unittest.TestCase):
         self.assertEqual(waiting.count("<li"), 1)
         self.assertIn("<strong>adr:183</strong> · #482, #483", waiting)
         self.assertIn("Recommended: accept", waiting)
+
+
+class NewProjectOwnerDecisionTests(OwnerDecisionTests):
+    """With no ledger yet, so the first ask creates a version 8 one."""
+
+    VERSION = 8
+
+    def start(self):
+        self.assertFalse(LEDGER.exists())
+
+
+class MigratedOwnerDecisionTests(OwnerDecisionTests):
+    """On a ledger a project moved to version 8."""
+
+    VERSION = 8
+
+    def start(self):
+        LEDGER.parent.mkdir()
+        LEDGER.write_text(json.dumps(VERSION_7))
+        self.shared("migrate")
 
 
 if __name__ == "__main__":

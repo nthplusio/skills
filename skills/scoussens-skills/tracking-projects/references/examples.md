@@ -1,56 +1,63 @@
 # Worked examples
 
-These come from a real record, with names made generic. For a full record, see
+The names and content here are invented. For a full record, see
 [`../assets/example-record.md`](../assets/example-record.md).
 
 ## A decision brought to the owner
 
-The editor passes the fields; `add` prints the id:
+`new --template choice > ask.json` prints a blank form. The editor fills it:
+
+```json
+{
+  "template": "choice",
+  "question": "Should a reprinted packing slip show today's prices, or the prices the order was placed at?",
+  "why": "Lane 5 is building reprints and needs a rule for which prices a slip shows.",
+  "now": "Reprints read the live price list. No meeting and no design source rules on it.",
+  "options": [
+    {"text": "Show the prices the order was placed at.", "then": "Each order stores its prices.",
+     "recommended": {"because": "A reprint then matches what the buyer agreed to.",
+                     "gives_up": "Orders placed before this change can't be reprinted exactly."}},
+    {"text": "Show today's prices.", "then": "A reprint can differ from the invoice."}
+  ],
+  "blocks": ["lane 5 reprints"]
+}
+```
 
 ```bash
 D=<this skill>/scripts/decisions.py
-python3 -B $D add --question "Should a saved layout show the latest version of a Book, or the version it was saved with?" \
-  --recommend a --because "A layout then never shows a stale Book." \
-  --why "Books are becoming their own saved definitions so they can be reused, and lane 5 needs a rule for which version a layout shows." \
-  --now "The definitions reader returns the latest published version. No meeting and no design source rules on versions." \
-  --option "Always the latest published version, never a draft. A Book edit reaches every layout at once." \
-  --option "Pin the version the layout was saved with. Every layout is republished after each Book edit." \
-  --tradeoff "Rolling back a layout alone won't restore the exact Books it showed then." \
-  --block "lane 5 saving and loading"
-# prints D4
-python3 -B $D notes D4
-# prints .nthplusio-skills/decisions/D4.md; write the sources checked there
+python3 -B $D submit ask.json   # prints D4
+python3 -B $D notes D4          # prints the notes file; write the sources checked there
 python3 -B $D card D4
 ```
 
 The sources checked go in the notes file, under its Evidence heading:
 
 ```markdown
-- Meetings 10-22 and 10-30: no ruling on versions.
-- The design reference: no versioning.
-- `ops/definitions/get.ts:10-23`: the definitions reader returns the published head.
-- Research: https://example.org/threads/T-research-l1
+- Meetings 03-02 and 03-09: no ruling on reprint prices.
+- The design reference: no reprint screen.
+- `orders/slip.ts:18-31`: a slip reads the live price list.
+- Research: https://example.org/threads/T-research-l5
 ```
 
 `card D4` prints the card to show the owner:
 
 ```markdown
-**D4. Should a saved layout show the latest version of a Book, or the version it was saved with?**
+**D4. Should a reprinted packing slip show today's prices, or the prices the order was placed at?**
 
-**Recommendation:** Always show the latest published version, never a draft.
+**Recommendation:** (a) Show the prices the order was placed at. Each order stores its prices. A reprint then matches what the buyer agreed to.
 
-- **Why it's asked:** Books are becoming their own saved definitions so they can be reused, and lane 5 needs a rule for which version a layout shows.
-- **Now:** The definitions reader returns the latest published version. No meeting and no design source rules on versions.
+- **Why it's asked:** Lane 5 is building reprints and needs a rule for which prices a slip shows.
+- **Now:** Reprints read the live price list. No meeting and no design source rules on it.
 - **Options:**
-  - (a) Always the latest published version, never a draft. A Book edit reaches every layout at once.
-  - (b) Pin the version the layout was saved with. Every layout is republished after each Book edit.
-- **Tradeoff:** Rolling back a layout alone won't restore the exact Books it showed then.
-- **Holding up:** `lane 5 saving and loading`
+  - (a) Show the prices the order was placed at. Each order stores its prices.
+  - (b) Show today's prices. A reprint can differ from the invoice.
+- **Tradeoff:** Orders placed before this change can't be reprinted exactly.
+- **Holding up:** `lane 5 reprints`
 - **Detail:** `.nthplusio-skills/decisions/D4.md`
 ```
 
-In an orchestrated run whose root slug is `layout-rebuild`, the block for its
-`save-load` task is `--block layout-rebuild/save-load`.
+In an orchestrated run whose root slug is `order-desk`, the block for its
+`reprint` task is `order-desk/reprint`.
 
 Show the card once, then `shown D4 --where <link to that reply>`. Later replies
 give only the line `decisions.py summary` prints.
@@ -58,9 +65,15 @@ give only the line `decisions.py summary` prints.
 ## The owner rules
 
 ```bash
-python3 -B $D answer D4 --ruling "A, as recommended. Lane 5 builds saving and loading on it." \
+python3 -B $D answer D4 --ruling "A, as recommended. Lane 5 builds reprints on it." \
+  --choice a --holds "A reprint shows the prices the order was placed at, and lane 5 builds on that." \
   --source owner --at 2026-11-05T14:10:00-06:00 --where https://example.org/threads/T-orchestrator/12
+python3 -B $D shown D4 --where https://example.org/threads/T-orchestrator/13   # after showing the line it printed
 ```
+
+The words add an instruction, so a new or version 8 ledger holds them only
+once the owner has seen what now holds. A version 7 ledger takes the command
+without `--choice` and `--holds`.
 
 The overview moves D4 to Owner ruled as one row, with the owner's words cut to
 one line, and adds the ruling to History. The record gets no ruling row.
@@ -68,21 +81,26 @@ one line, and adds the ruling to History. The record gets no ruling row.
 ## A ruling that changes the recommendation
 
 The owner's words carry it:
-`answer D5 --source owner --where 'owner message' --ruling "Yes: books will be reused, so a book gets its own definition. This replaces the 'not yet' recommendation."`
+`answer D5 --source owner --where 'owner message' --ruling "Yes: shops will share price lists, so a list gets its own record. This replaces the 'not yet' recommendation." --choice other --holds "A price list gets its own record."`, then show its line and record `shown D5`.
 
 ## An answer open to veto
 
-```bash
-python3 -B $D add --kind decided --question "A source row maps to exactly one entry" \
-  --why "Research: meeting 10-30 at 06:34 rules it, and the registration code already deletes a source's other mappings."
-# prints D6; the citations and the research link go in the file this prints
-python3 -B $D notes D6
-python3 -B $D add --kind decided --question "One active Book per Spine" \
-  --why "Decided by me: a Spine shows one Book at a time for now. Reversible: the definition format allows more later."
+A choice made without asking goes on the `decided` form:
+
+```json
+{"template": "decided", "decided": "An order has exactly one packing slip.",
+ "by": "research", "why": "The 03-09 meeting rules it at 06:34.",
+ "undo": "Allow several slips per order in the schema."}
 ```
 
-When the owner vetoes one, `veto D7 --ruling "<their words>"`, and `add` a new
-ask when the question is still open.
+```bash
+python3 -B $D submit slip.json   # prints D6
+python3 -B $D notes D6           # write the citations and the research link in this file
+```
+
+When the editor chooses, `by` is `"the editor"` and `why` says why it is
+reversible. When the owner vetoes one, `veto D6 --ruling "<their words>"`, and
+submit a new ask when the question is still open.
 
 ## A worker's report to the editor
 

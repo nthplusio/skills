@@ -23,7 +23,7 @@ from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_denials import OWNER
 from test_operations import ENV, FIT
 import test_reviews
-from test_run import SCRIPT, task
+from test_run import SCRIPT, decided, task, keep_version_7, on_form
 
 
 def sequence(seed):
@@ -113,7 +113,7 @@ class Machine(GoalRuns):
         self.use("demo")
         cli("reconcile", self.workspace, "--entry", "--writer", "lead")
         self.limit(3, 1)
-        cli("add", "--kind", "decided", "--question", "Use UTC", "--why", "Compare dates", "--ledger", self.ledger,
+        cli(*decided("Use UTC", "Compare dates"), "--ledger", self.ledger,
             main=decisions.main)
         self.permission("allow", "launch", "dates")
         self.write_cmd("grant", *OWNER, "--action", "launch", "--target", "dates", "--source-ref", "allow")
@@ -130,8 +130,9 @@ class Machine(GoalRuns):
         ref = f"owner-{number}"
         at = f"2026-01-0{number}T12:00:00Z"
         words = f"Limit starts to {count}"
-        cli("import", "--kind", "ask", "--question", "Starts?", "--at", at, "--where", ref, "--ruling", words,
-            "--ledger", self.ledger, main=decisions.main)
+        keep_version_7(("import",), self.ledger)
+        cli(*on_form(["import", "--kind", "ask", "--question", "Starts?", "--at", at, "--where", ref, "--ruling", words,
+                      "--ledger", self.ledger]), main=decisions.main)
         self.original(ref, "ruling", words, at=at, purpose="budget", ceiling=count)
         self.write_cmd("link-ruling", "--source-ref", ref, "--principal", "owner", "--purpose", "budget",
                        "--decision", f"D{number}")
@@ -544,7 +545,7 @@ class ReviewMachine(Machine):
         self.setUp()
         os.environ.update(self.env)
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        self.decide("add", "--kind", "decided", "--question", "Use UTC", "--why", "Sources agree")
+        self.decide(*decided("Use UTC", "Sources agree"))
         primary = self.start({**self.research, "pathsAllowed": ["result.md"]}, self.review,
                              decisionIds=["D1"], repoUrl=None, baseBranch=None)
         self.enter()
@@ -598,8 +599,8 @@ class ReviewMachine(Machine):
             m.stale = bool(m.delivered)
         elif event == "amend":
             words = "Compare dates in local time"
-            cli("import", "--kind", "ask", "--question", "Which dates?", "--at", "2026-01-01T00:00:00Z",
-                "--where", "owner", "--ruling", words, "--ledger", self.ledger, main=decisions.main)
+            cli(*on_form(["import", "--kind", "ask", "--question", "Which dates?", "--at", "2026-01-01T00:00:00Z",
+                          "--where", "owner", "--ruling", words, "--ledger", self.ledger]), main=decisions.main)
             self.link_answer("D2", criterion="R1")
             self.write_cmd("amend", "--criterion", "R1", "--decision", "D2", "--text", words, main=quality.main)
             path = self.workspace / "plan.json"

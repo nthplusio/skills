@@ -9,7 +9,7 @@ import sys
 import test_acceptance as goals
 import test_continuation as checkpoint
 import test_preflight as preflight
-from test_run import FIELDS, SCRIPT, ago, review_flags, task
+from test_run import SCRIPT, ago, asked, choices, decided, review_flags, revised, task
 
 
 class Cards(goals.GoalRuns):
@@ -71,7 +71,7 @@ class Cards(goals.GoalRuns):
     def test_claim_survives_restore_and_only_inspected_absence_permits_transfer(self):
         mandate = {"role": "planner", "scope": "calendar", "seat": "judgment", "contribution": "research",
                    "discussion": "calendar options", "independence": "do not approve own work", "end": "date agreed"}
-        self.decide("add", "--question", "Which calendar?", *FIELDS)
+        self.decide(*asked("Which calendar?"))
         goal = self.start(self.research, self.review, mandates=[mandate], decisionIds=["D1"])["goal"]
         self.enter()
         self.write("assign-role", "--role", "planner", "--handle-id", "specialist", "--next-action", "Check dates")
@@ -126,7 +126,7 @@ class Cards(goals.GoalRuns):
         self.attempt("notes")
         self.attempt("review")
         self.check("--result-file", finding)
-        self.decide("add", "--question", "Reword R1?", *FIELDS, "--block", "one/notes")
+        self.decide(*asked("Reword R1?", blocks=["one/notes"]))
         self.ok("review-decisions", "--impact", "Compared the dates", "--area", "R1", "settled", "The sources fix the date")
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Reword it")
@@ -156,7 +156,7 @@ class Cards(goals.GoalRuns):
         for name in names[1:]:
             self.begin(name, goal)
         for name in names:
-            self.decide("add", "--question", f"Calendar for {name}?", *FIELDS, "--block", f"{name}/dates")
+            self.decide(*asked(f"Calendar for {name}?", blocks=[f"{name}/dates"]))
         for name in reversed(names):
             self.use(name)
             self.ok("review-decisions", "--impact", "Confirm dates in order", "--area", "R1", "research", "dates")
@@ -276,12 +276,12 @@ class Cards(goals.GoalRuns):
         self.assertEqual(self.claim("D2")["decision"], "D2")
 
     def test_old_receipt_does_not_show_revised_options_or_authorize_a_late_reply(self):
-        self.decide("add", "--question", "What is the date?", *FIELDS)
+        self.decide(*asked("What is the date?"))
         self.start(self.research, self.review, decisionIds=["D1"])
         self.ok("review-decisions", "--impact", "Question needs the owner", "--area", "R1", "research", "dates")
         old = self.claim("D1")
-        self.decide("replace", "D1", "--option", "Publish today", "--option", "Publish next month",
-                    "--recommend", "a", "--because", "Readers are waiting.")
+        revised(self.decide, "replace", "D1",
+                options=choices(("Publish today", "Publish next month"), "Readers are waiting."))
         self.reconcile(old, self.delivery(old))
         self.assertIsNone(json.loads(self.ledger.read_bytes())["entries"][1]["shown"])
         self.ok("review-decisions", "--impact", "Publish dates now differ")
@@ -311,6 +311,17 @@ class Cards(goals.GoalRuns):
         self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
         self.assertEqual(before, self.ledger.read_bytes())
         self.reply(card, "named", "D1a")
+
+    def test_a_reply_that_picks_no_option_is_recorded_and_waits_to_be_confirmed(self):
+        self.sibling_cards(("one",))
+        card = self.claim("D1")
+        self.reconcile(card, self.delivery(card))
+        self.decide("migrate")
+        words = "Keep whatever the reports already use."
+        self.reply(card, "choice", words)
+        record = json.loads(self.ledger.with_suffix("").joinpath("D1.json").read_text())
+        self.assertEqual((record["ruling"]["words"], record["ruling"].get("choice"), record["reading"]["shown"]),
+                         (words, None, None))
 
     def test_edited_blocking_answer_reopens_run_evidence_without_an_explicit_decision(self):
         card = self.answer_dates()
@@ -391,8 +402,8 @@ class Cards(goals.GoalRuns):
         self.use("one")
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"], decisionIds=["D2"])
-        self.decide("add", "--question", "Which time zone?", *FIELDS, "--block", "one/dates")
-        self.decide("add", "--kind", "decided", "--question", "Use UTC.", "--why", "Dates agree.")
+        self.decide(*asked("Which time zone?", blocks=["one/dates"]))
+        self.decide(*decided("Use UTC.", "Dates agree."))
         self.ok("init")
         for key, source, text, kind in (("D1", "choice", "Use UTC", "ruling"),
                                         ("D2", "objection", "Use local time", "veto")):
@@ -473,7 +484,7 @@ class Cards(goals.GoalRuns):
         self.deliver(self.ok)
 
     def test_manual_ledger_writes_cannot_bypass_an_unreconciled_claim(self):
-        self.decide("add", "--question", "What is the date?", *FIELDS)
+        self.decide(*asked("What is the date?"))
         self.start(self.research, self.review, decisionIds=["D1"])
         self.ok("review-decisions", "--impact", "Confirm the deadline", "--area", "R1", "research", "dates")
         claim = self.claim("D1")
@@ -521,8 +532,8 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(self.ok("next")["launchable"], ["report"])
 
     def test_changed_inputs_and_every_affected_descendant_need_a_current_disposition(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS, "--block", "demo/report")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?", blocks=["demo/report"]))
+        self.decide(*asked("Which deadline?"))
         tasks = [task("report"), task("check", "verifier", dependsOn=["report"]), task("other")]
         plan = dict(decisionIds=["D1", "D2"], decisionAreas=["Audience", "Deadline", "Translation", "Dates"])
         self.start(*tasks, **plan, decisionRoutes=[{"topic": "Translation", "after": ["D1"]}])
@@ -625,14 +636,14 @@ class Reviews(checkpoint.Checkpoint):
         self.claim("D1")
 
     def test_only_a_card_resting_on_a_change_waits_and_batches_release_it(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which wording?", after=["D1"]))
+        self.decide(*asked("Which deadline?"))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Internal only")
         self.link_answer("D1", "design")
-        self.decide("add", "--question", "Which printer?", *FIELDS, "--block", "demo/report")
+        self.decide(*asked("Which printer?", blocks=["demo/report"]))
         queue = self.ok("next")["decisionQueue"]
         self.assertEqual((queue["heldCards"], queue["askNext"]), ({"D2": ["D1"]}, "D4"))
         self.assertIn("D2 waits for review-decisions on D1", self.claim("D2", reject=True))
@@ -648,12 +659,12 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(queue["changes"][0]["digest"], digests["D4"])
 
     def test_a_change_waiting_for_review_keeps_the_links_it_had_before_a_batch(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which wording?", after=["D1"]))
+        self.decide(*asked("Which deadline?"))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
-        self.decide("edit", "D1", "--why", "The brief names two audiences")
-        self.decide("edit", "D3", "--why", "The brief names two dates")
+        revised(self.decide, "edit", "D1", why="The brief names two audiences")
+        revised(self.decide, "edit", "D3", why="The brief names two dates")
         self.decide("edit", "D2", "--after", "D3")
         queue = self.ok("next")["decisionQueue"]
         digest = next(c["digest"] for c in queue["changes"] if c["id"] == "D2")
@@ -662,12 +673,12 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(self.ok("next")["decisionQueue"]["heldCards"], {"D2": ["D1", "D3"]})
 
     def test_an_item_two_changes_affect_is_explained_once_with_the_last_of_them(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1", "--after", "D2")
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which deadline?"))
+        self.decide(*asked("Which wording?", after=["D1", "D2"]))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
-        self.decide("edit", "D1", "--why", "The brief names two audiences")
-        self.decide("edit", "D2", "--why", "The brief names two dates")
+        revised(self.decide, "edit", "D1", why="The brief names two audiences")
+        revised(self.decide, "edit", "D2", why="The brief names two dates")
         digests = {c["id"]: c["digest"] for c in self.ok("next")["decisionQueue"]["changes"]}
 
         def batch(key):
@@ -695,14 +706,14 @@ class Reviews(checkpoint.Checkpoint):
 
     def test_an_unlinked_question_is_named_before_and_at_the_claim(self):
         self.seated_review(task("report"))
-        self.decide("add", "--question", "Which printer?", *FIELDS)
-        self.decide("add", "--question", "Which venue?", *FIELDS, "--block", "elsewhere/venue")
+        self.decide(*asked("Which printer?"))
+        self.decide(*asked("Which venue?", blocks=["elsewhere/venue"]))
         start = datetime.fromisoformat(self.state()["run"]["startedAt"])
         west, east = timezone(timedelta(hours=-9)), timezone(timedelta(hours=9))
         ledger = json.loads(self.ledger.read_bytes())
         ledger["entries"][0]["added"] = (start + timedelta(milliseconds=1)).astimezone(west).isoformat()
         self.ledger.write_text(json.dumps(ledger))
-        self.decide("add", "--question", "Which font?", *FIELDS)
+        self.decide(*asked("Which font?"))
         ledger = json.loads(self.ledger.read_bytes())
         ledger["entries"][2]["added"] = (start - timedelta(hours=1)).astimezone(east).isoformat()  # before the run
         self.ledger.write_text(json.dumps(ledger))
@@ -717,7 +728,7 @@ class Reviews(checkpoint.Checkpoint):
 
     def test_merged_cycle_is_a_fault_even_when_one_parent_is_outside_the_run(self):
         self.ask("report")
-        self.decide("add", "--question", "Other?", *FIELDS, "--after", "D1")
+        self.decide(*asked("Other?", after=["D1"]))
         self.start(task("report"))
         ledger = json.loads(self.ledger.read_bytes())
         ledger["entries"][0]["after"] = ["D2"]

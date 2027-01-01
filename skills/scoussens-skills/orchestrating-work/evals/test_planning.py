@@ -12,7 +12,7 @@ import unittest
 import test_acceptance as goals
 import test_operations
 import test_run as base
-from test_run import AMP_LIKE, FIELDS, task
+from test_run import AMP_LIKE, asked, task
 from test_continuation import Checkpoint, later
 from test_receipts import with_inboxes
 
@@ -459,7 +459,7 @@ class Horizons(Checkpoint):
         self.assertTrue(any("O2" in what for what in self.actions(self.check(safe=False))))
 
     def test_an_open_decision_blocks_its_design_until_answered_and_then_reopens_it(self):
-        ident = self.decide("add", "--question", "Which format?", *FIELDS).split()[0]
+        ident = self.decide(*asked("Which format?")).split()[0]
         self.start(*self.tasks(), outcomes=[outcome("Import runs", tasks=["a"]),
                                             outcome("Export runs", after=[ident])])
         self.launch("a")
@@ -552,10 +552,11 @@ class SeatedCriteria(base.Workspace):
         super().setUp()
         self.discover("Amp", **AMP_LIKE)
         self.ledger = self.root.resolve() / ".nthplusio-skills" / "decisions.json"
-        self.ident = self.decide("add", "--question", "Which calendar?", *FIELDS).split()[0]
+        self.ident = self.decide(*asked("Which calendar?")).split()[0]
         self.decide("shown", self.ident, "--where", "reply 1")
 
     def decide(self, *args):
+        base.keep_version_7(args, self.ledger)
         done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *map(str, args), "--ledger", str(self.ledger)],
                               capture_output=True, text=True, env=self.env, cwd=self.root)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -617,7 +618,7 @@ class SeatedCriteria(base.Workspace):
         self.assertEqual(self.check()[1]["verdict"], "continue")
 
     def test_a_conditional_topic_cannot_count_the_same_decision_twice(self):
-        source = self.decide("add", "--question", "Which edition?", *FIELDS).split()[0]
+        source = self.decide(*asked("Which edition?")).split()[0]
         self.decide("shown", source, "--where", "reply 2")
         self.begin(outcomes=[outcome("Pick one date", "R1", "R2", tasks=["dates"])],
                    decisionRoutes=[{"topic": "Conversion", "after": [self.ident]},

@@ -1116,6 +1116,9 @@ class Run:
         self.pause = self.pauses.get("goal") or self.pauses.get(self.workspace.name)
         # In the ledger's priority order, which every list of asks below keeps.
         self.asks = sibling("decisions").open_asks(self.ledger, self.ledger_file) if self.ledger else []
+        # Answered in the owner's own words and not yet read back to them: a task waits on one as on an open ask.
+        self.to_confirm = [{"id": e["id"], "question": e["question"], "blocks": e["blocks"], "toConfirm": True}
+                           for e in (self.ledger or {}).get("entries", []) if sibling("decisions").to_confirm(e)]
         slug = self.plan.get("rootSlug")
         self.prefix = f"{slug}/" if isinstance(slug, str) else None  # a block names this run's task after it
         self.limits = None
@@ -1138,8 +1141,9 @@ class Run:
         return " ".join([DECISIONS_CLI, command, *rest, *where])
 
     def holds(self, name):
-        """The open asks whose blocks name this run's task name, as <rootSlug>/<name>."""
-        return [ask for ask in self.asks if self.prefix and self.prefix + name in ask["blocks"]]
+        """The open asks, and the decisions to confirm, whose blocks name this run's task name, as
+        <rootSlug>/<name>."""
+        return [ask for ask in self.asks + self.to_confirm if self.prefix and self.prefix + name in ask["blocks"]]
 
     def decision_hold(self, row):
         """The open asks that hold row back: each one whose blocks names it, while it has an attempt still to
@@ -1375,6 +1379,8 @@ class Run:
                 "changed": sorted(i for i in ids if planning.DECISION.fullmatch(i)), "reviewIds": review_ids,
                 "lastImpact": prior.get("impact"), "routes": routes, "revisit": revisit,
                 "open": list(waiting), "waitingOn": {i: ids for i, ids in waiting.items() if ids},
+                "toConfirm": [{"id": e["id"], "holds": e["reading"]["holds"]} for e in entries
+                              if decisions.to_confirm(e)],
                 "awaitingReply": shown, "ready": ready,
                 **sibling("presentation").queue(self, scoped, goal_ids, ready, held_cards)}
 
@@ -2133,10 +2139,10 @@ class Run:
         if os.path.lexists(self.workspace / LEDGER):
             notices.append(f"{(self.workspace / LEDGER).resolve()} is not read: the recorder reads the repository's "
                            f"ledger now, {self.ledger_file or 'which needs the run root in a Git repository'}. Move "
-                           f"each entry there by hand with `{self.decisions_cli('add')}` and its field flags "
-                           f"(--question, --why, --now, and --option with --recommend and --because, or --step with "
-                           f"--recommendation), writing each "
-                           f"block of a task as {self.prefix or '<rootSlug>/'}<task>, then delete the old file.")
+                           "each entry there by hand: print a form with "
+                           f"`{self.decisions_cli('new', '--template <name>')}`, fill it, writing each block of a task as "
+                           f"{self.prefix or '<rootSlug>/'}<task>, save it with "
+                           f"`{self.decisions_cli('submit', '<the form>')}`, then delete the old file.")
         for r in reserved:
             reason = preflight[r["name"]]["fresh"]
             if reason["kind"] != "reserved" or "operation" in reason:
@@ -2600,7 +2606,20 @@ class Run:
         def cli(command, *rest, writes=True):
             return " ".join([CLI, command, ws] + (["--writer", shell_word(writer), "--seen", self.token] if writes else [])
                             + list(rest))
-        steps = {kind: {} for kind in ("reservation", "reassess", "stalled-worker", "resend", "launch", "integrate")}
+        steps = {kind: {} for kind in ("reservation", "reassess", "stalled-worker", "resend", "launch", "integrate",
+                                       "confirm-reading")}
+        decisions = sibling("decisions")
+        for item in out["decisionQueue"].get("toConfirm", []):
+            ident = item["id"]
+            shown = self.decisions_cli("shown", ident, "--where <link to your message>")
+            line = decisions.read_line(sibling("quality").entry(self.ledger, ident)) if item["holds"] else None
+            steps["confirm-reading"][ident] = (
+                f'Show the owner once: "{line}" Then record where '
+                f"with `{shown}`. If they say no, record it with "
+                f"`{self.decisions_cli('veto', ident, '--ruling <their words>')}`."
+                if item["holds"] else
+                f"Write what {ident} now holds in one sentence of at most {decisions.HOLDS_CAP} words with "
+                f"`{self.decisions_cli('answer', ident, '--holds <sentence>')}`, then show it to the owner once.")
         for item in out["reserved"]:
             name, row = item["task"], self.rows[item["task"]]
             if item.get("reuse"):
@@ -2747,12 +2766,12 @@ class Run:
                 steps.append(f"Link to {links} without repeating the question. Continue independent work.")
             elif queue["waitingOn"]:
                 steps.append("Check the upstream run for the open prerequisites in decisionQueue.waitingOn.")
-        if out["awaitingDecision"] and not (out["running"] or out["reserved"] or out["launchable"]):
-            holds = {}
-            for name, asks in out["awaitingDecision"].items():
-                for ident in asks:
-                    holds.setdefault(ident, []).append(name)
-            order = [ask["id"] for ask in self.asks]
+        order = [ask["id"] for ask in self.asks]
+        holds = {}
+        for name, asks in out["awaitingDecision"].items():
+            for ident in set(asks).intersection(order):  # one to confirm has its own action
+                holds.setdefault(ident, []).append(name)
+        if holds and not (out["running"] or out["reserved"] or out["launchable"]):
             waits = "; ".join(f"{ident} holds {', '.join(names)}"
                               for ident, names in sorted(holds.items(), key=lambda held: order.index(held[0])))
             steps.append(f"Nothing else can start until the owner answers, in priority order: {waits}. Give the owner the summary line "
@@ -2768,7 +2787,8 @@ class Run:
         once = (f" --seen {self.token} holds for one write only: after each write, run `{cli('next', writes=False)}` "
                 "again and take the next command, with its new token, from the doNow it prints.")
         if (out["settled"] and not out["gates"] and not (local - {"report"}) and out.get("goalWide", {}).get("accepted", True)
-                and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"])):
+                and not (queue.get("fault") or queue["reviewRequired"] or queue["open"] or queue["disclose"]
+                         or queue["toConfirm"])):
             steps.append(f"The run is settled: `{cli('report', writes=False)}` writes the base of your final report."
                          + (once if steps else ""))
         elif steps:
@@ -2859,7 +2879,7 @@ def writer_check(run, writer):
 
 def run_token(workspace, ledger=None):
     """A short digest of state.json, plan.json and, when there is one, the repository's decision ledger, as they
-    are now. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
+    are now, in every file that holds the ledger. A decision's notes file is not one. Any recorder write, plan edit or ledger change changes it, another skill's included, so a writing
     command that passes the token next printed proves it read the run as it stands. Without a ledger it is the
     digest of the first two alone, so tokens from before the ledger existed stay valid."""
     digest = hashlib.sha256()
@@ -2884,11 +2904,14 @@ def run_token(workspace, ledger=None):
         for parent in sibling("persistence").lineage(workspace):
             digest.update(sibling("persistence").encode(parent))
     if ledger is not None and os.path.lexists(ledger):
-        try:
-            digest.update(ledger.read_bytes())
-        except OSError as err:
-            digest.update(f"unreadable: {err}".encode())
-        digest.update(b"\0")
+        for file in sibling("decisions").ledger_files(ledger):
+            if file != ledger:
+                digest.update(file.name.encode() + b"\0")
+            try:
+                digest.update(file.read_bytes())
+            except OSError as err:
+                digest.update(f"unreadable: {err}".encode())
+            digest.update(b"\0")
     return digest.hexdigest()[:10]
 
 
@@ -2940,9 +2963,9 @@ def ledger_path(root):
 
 def read_ledger(path):
     """(the decision ledger, why it cannot be trusted). Both are None when there is none."""
-    if path is None or not os.path.lexists(path):
-        return None, None
     decisions = sibling("decisions")
+    if path is None or not (os.path.lexists(path) or decisions.record_paths(path)):
+        return None, None
     try:
         return decisions.load(path), None
     except decisions.Refusal as err:
@@ -3622,7 +3645,7 @@ def run_gaps(out):
     gaps += [item["what"] for item in out["actions"]]
     gaps += [item.get("what") or item["condition"] for item in out["gates"]]
     queue = out.get("decisionQueue", {})
-    if queue.get("reviewRequired") or queue.get("open") or queue.get("disclose") or queue.get("fault"):
+    if any(queue.get(key) for key in ("reviewRequired", "open", "disclose", "toConfirm", "fault")):
         gaps.append("its decision queue is not settled")
     if (out.get("lifecycle") or {}).get("observationGap"):
         gaps.append("its workers have not been observed in this epoch")

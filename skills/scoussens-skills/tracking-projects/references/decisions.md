@@ -20,18 +20,20 @@ could sit in an older record to its state here.
 
 1. Run `list` and read the open asks and rulings, so you never ask again what
    is open or answered.
-2. `add --question "<the question?>" --recommend <letter> --because "<why>" --why "<what made it a question, and who raised it>" --now "<where things stand today>" --option "<an alternative and its consequence>" --option "<the next one>" --tradeoff "<what the recommendation gives up>" --block <name>`
-   with one `--option` per real alternative, written without a letter, and one
-   `--block` per thing it holds up. It prints the id, such as `D4`. A `--block`
-   is `<rootSlug>/<task>` for a task of an orchestrated run and a plain name
-   for everything else; leave it out when the ask holds nothing up. For an
-   action only the owner can take, pass one `--step` per step and `--if-wait`
-   and `--recommendation` in place of the options.
-3. The fields hold only what the owner needs in order to choose. `add` refuses
-   an ask that lacks a recommendation, why, now, or its options or steps, and a
-   field over its word cap, and names what to pass or cut. Run `notes D4` and
-   write the rest in the file it prints: the sources checked with citations,
-   the evidence, what was ruled out, and what you need to act on each answer.
+2. `new --template choice` prints a form. Fill `question`, `why`, `now`, one
+   `options` entry per real alternative (`text` and `then`, without a letter),
+   `recommended` on one, and `blocks` with each thing it holds up:
+   `<rootSlug>/<task>` for a task of an orchestrated run, a plain name for
+   anything else, none when nothing waits. For what only the owner can do, use
+   `--template action`, with `steps` and `if_wait`. `submit <form>` saves it
+   and prints the id, such as `D4`. [`examples.md`](examples.md) shows one
+   filled in.
+3. The fields hold only what the owner needs in order to choose. `submit`
+   refuses an ask that lacks a recommendation, why, now, or its options or
+   steps, and a field over its word cap, and names each fault. Run `notes D4`
+   and write the rest in the file it prints: the sources checked with
+   citations, the evidence, what was ruled out, and what you need to act on each
+   answer.
 4. Follow `decision-needed` until `publication --check` passes. Run `card D4` and show the owner the text it prints, once. Never write a
    card yourself. Then run `shown D4 --where <link to that reply>`.
 5. Draw the overview again with `record.py overview`.
@@ -44,18 +46,18 @@ cards its rules name.
 
 | Event | Command |
 | --- | --- |
-| You decide a reversible, in-scope question | `add --kind decided --question "<the choice, as one sentence>" --why "<Decided by me: why, and why it is reversible>"` |
-| Research settles a question | `add --kind decided --question "<the answer, as one sentence>" --why "<Research: what settled it>"`, then `notes <id>` and write the citations and the research link in the file it prints |
-| The owner answers an ask | `answer D4 --source owner --ruling-file <the owner's words> --at <time with offset> --where <their message>`; it refuses until the current card is recorded `shown` |
-| The owner vetoes a standing choice | `veto D7 --ruling-file <the owner's words> --where <their message>`; `add` an ask if the question is still open |
+| You decide a reversible, in-scope question | `submit` a `decided` form: the choice in `decided`, `by` "the editor", `why` and `undo` |
+| Research settles a question | The same with `by` "research", then `notes <id>` and write the citations and the research link in the file it prints |
+| The owner answers an ask | `answer D4 --source owner --ruling-file <the owner's words> --at <time with offset> --where <their message>`; it refuses until the current card is recorded `shown`. On a version 8 ledger, words that do more than pick one option also take `--choice <letter, or other> --holds "<what now holds>"`; show the line it prints and record `shown` |
+| The owner vetoes a standing choice | `veto D7 --ruling-file <the owner's words> --where <their message>`; `submit` an ask if the question is still open |
 | The work an ask holds up changes | `edit D4 --block <name>` (replaces the list) or `edit D4 --no-blocks` |
-| An ask's card must change, including an incomplete legacy card | Use `edit D4` before delivery. After `shown`, use `replace D4` with the changed fields. Show `card` for the new number it prints, then record `shown` for that number. |
-| An ask stops mattering | `withdraw D4 --reason "<why, and what replaced it>"`; the overview lists it under Stopped. `add` and `withdraw` take `--at` when it happened earlier |
+| An ask's card must change, including an incomplete legacy card | Change the form `new --from D4` prints. Use `edit D4 <form>` before delivery, `replace D4 <form>` after `shown`. Show `card` for the new number it prints, then record `shown` for that number. |
+| An ask stops mattering | `withdraw D4 --reason "<why, and what replaced it>"`; the overview lists it under Stopped. `submit` and `withdraw` take `--at` when it happened earlier |
 | The decision page or its notes change | Follow `decision-needed` to refresh the page and notes and record publication. Publishing the project overview does not count. |
 | The owner needs another page beside the overview, such as an archive of older decisions | `link "<its name>" <its URL>`; the overview lists it under its title |
-| A decision was closed before the ledger held it | `import --question "<what was decided>" --ruling "<the owner's own words>" --at <time with offset> [--id D19]`, or `--withdrawn "<why>"` for one that was stopped |
+| A decision was closed before the ledger held it | Fill a form, then `import <form> --ruling "<the owner's own words>" --at <time with offset> [--id D19]`, or `--withdrawn "<why>"` for one that was stopped; a `direction` form holds the words and takes only `--at`. |
 
-A ruling is answered once. When the owner changes their mind, `add` a new ask or
+A ruling is answered once. When the owner changes their mind, `submit` a new ask or
 choice that quotes the new ruling. `decisions.py` refuses with one line starting
 `error:` and saves nothing; follow what it says. Never edit the ledger by hand:
 `record.py check` fails on a ledger `decisions.py` refuses, and names the field.

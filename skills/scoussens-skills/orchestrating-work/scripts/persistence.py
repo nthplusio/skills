@@ -605,6 +605,13 @@ def ledger_files(root):
     return ledger.relative_to(root).as_posix(), found
 
 
+def ledger_part(root, ledger, name):
+    """Whether name, relative to root like ledger, is a file the ledger needs: its own or, at version 8, a record."""
+    import decisions
+    return name == ledger or bool(Path(name).parent == Path(ledger).with_suffix("")
+                                  and decisions.RECORD_NAME.match(Path(name).name) and decisions.in_records(Path(root) / ledger))
+
+
 def files_of(records, lid):
     """{path relative to the root: bytes} of everything this lead's role needs back after losing the workspace:
     its lead record, its goals, each of their runs' files and the configured decision ledger with its notes.
@@ -711,7 +718,7 @@ def checkpoint(records, lid, *, migrating=False, rotate=False):
             # A run's record or the same ledger going missing is damage; a removed pause marker, a note, or the
             # ledger of a name the settings no longer configure is not.
             missing = {e["path"] for e in previous["files"]
-                       if e["path"] == ledger == previous.get("ledger")
+                       if ledger == previous.get("ledger") and ledger_part(Path(records).parent, ledger, e["path"])
                        or e["path"].startswith(f"{Path(records).resolve().name}/")
                        and Path(e["path"]).name not in TRANSIENT} - files.keys()
             if missing:
@@ -1202,7 +1209,9 @@ def obligations(lead, runs):
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
             items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-            items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
+            waiting = queue.get("open", []) + queue.get("disclose", [])
+            waiting += [item["id"] for item in queue.get("toConfirm", [])]
+            items += [("decision", f"{slug}/{ident}") for ident in waiting]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
         items += [("unmatched-worker", f"{slug}/{key}") for key in out.get("unmatchedWorkers", [])]

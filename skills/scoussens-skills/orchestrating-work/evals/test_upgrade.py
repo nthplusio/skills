@@ -19,7 +19,8 @@ import test_run as base
 from test_intake import CardFixture
 
 # The same ask for the decisions.py of an earlier version, which takes the recommendation as free text.
-OLD_FIELDS = ("--recommendation", "Target main, so the work ships with the next release.", *base.FIELDS[4:])
+OLD_FIELDS = ("--recommendation", "Target main, so the work ships with the next release.", "--why", base.WHY,
+              "--now", base.NOW, *(arg for option in base.OPTIONS for arg in ("--option", option)))
 
 
 class UpgradeStart(test_intake.HistoricalCards):
@@ -485,8 +486,10 @@ class Upgrade(base.Workspace):
                   decisionAreas=["Medium", "Timing"], decisionIds=["D1"],
                   outcomes=[{"outcome": "Write", "tasks": ["a"], "criteria": ["A1"]},
                             {"outcome": "Send", "tasks": ["b"], "criteria": ["A2"]}])
-        question = "When should it ship?"  # without history, self.old is a copy of today's skill
-        first = ("add", "--question", question, *(OLD_FIELDS if self.legacy else base.FIELDS))
+        question = "When should it ship?"
+        first = ("add", "--question", question, *OLD_FIELDS) if self.legacy else base.asked(question)
+        # An earlier skill left a version 7 ledger, and today's would start at version 8 where history is missing.
+        base.keep_version_7(first, self.ledger)
         self.decision(*first, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
@@ -514,7 +517,7 @@ class Upgrade(base.Workspace):
         return proc.stderr if code else json.loads(proc.stdout)
 
     def decision(self, *args, skill=base.SKILL):
-        done = self.cli(*args, "--ledger", self.ledger, script="decisions", skill=skill, code=None)
+        done = self.cli(*base.on_form(args), "--ledger", self.ledger, script="decisions", skill=skill, code=None)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):

@@ -24,78 +24,78 @@ Run `python3 -B <this skill>/scripts/decisions.py <command>` from the repository
 
 Resolve `artifacts` and this skill's adapter with `harness-discovery` before the first entry and when switching harnesses. In `auto`, use `publication --document` when a document destination exists. Use `publication --file` only after discovery confirms local delivery alone and the owner can open the file. If discovery is missing or conflicts with live tools, refresh it or report the gap. A failed upload leaves the document outstanding.
 
-- **Before you ask**, run `list`, so you never ask again what is open or answered. Then `add` the decision as fields ([section 3](#3-fill-the-cards-fields)), with one `--block` per piece of work that waits on the answer. It prints the id, such as `D4`.
+- **Before you ask**, run `list`, so you never ask again what is open or answered. Then write the decision on a form and `submit` it ([section 3](#3-fill-the-form)). It prints the id, such as `D4`.
 - **Put the rest in the notes file.** The `notes` command, as in `notes D4`, creates `.nthplusio-skills/decisions/D4.md` and prints its path. Write there the evidence with its links, what was ruled out, and what each answer sets in motion. The card names the file in one line.
 - **The first time**, publish the page as described below, then run `card D4` and put what it prints in your reply, unchanged. After delivery, run `shown D4 --where` with a link to the reply, or the thread link and message number. Recording delivery alone leaves the page current.
 - **Ask for the number and letter**, even with one card. Offer `D4b` and start each suggested choice with its number and letter. If the user gives a letter without a number, record nothing and ask for both.
 - **In every later reply in a thread where the open cards were shown**, run `summary` and give its line once, exactly as printed, never retyped or reformatted. Add no card, no titles, no "still waiting on" paragraph.
-- **One number means one question.** Use `edit` before showing a card. After `shown`, only what an ask blocks and its order (`--block`, `--after`) can change under that number. To revise an open ask, run `replace D4` with the changed fields. Publish and show the new number it prints, then mark that number `shown`. If a reply names the old number, ask the owner to confirm against the new card. Never transfer an answer between numbers.
+- **One number means one question.** To change a card, print its form with `new --from D4` and save the changed form with `edit D4 FILE` before showing, or `replace D4 FILE` after. Under a shown number only `edit D4 --block` and `--after` change anything. Publish and show the new number `replace` prints, then mark it `shown`. If a reply names the old number, ask the owner to confirm against the new card. Never transfer an answer between numbers.
 - **Show an unchanged card again** only when the user asks to see the decisions or the card was shown somewhere else. `list --not-shown-in <this thread's id>` names those cards, and `card --unshown` prints the cards never shown. Print each with `card` and mark it `shown` after delivery. A card listed as claimed may already be on its way, so [check where it went](references/ledger.md#claimed-cards) before you send it.
-- **Choices made without asking**, yours or a subagent's, go in the same ledger with `add --kind decided`: `--question` holds the choice as one sentence, and `--why` says who chose and why. `card` prints it as one line. Show that line once under **Decided without you**, after any cards, and mark it shown; afterwards the summary line counts it.
-- **A choice routed by `orchestrating-work`'s determination policy** keeps its routing: append the flags its `determination.py assess` printed to `add`, so the entry records the level, row, policy version, affected criteria and evidence. A separate access boundary, such as confidential work in a shared repository, keeps its own ledger outside the repository, and its commands run from a directory outside the repository with `--ledger` every time, since inside one every command uses the shared ledger; [references/ledger.md](references/ledger.md#where-the-ledger-is) says how.
-- **When the user answers**, verify the author in the conversation and cite the specific message with `answer D4 --source owner --where <their message> --ruling <their words>`. The ledger can reject conflicting citations but cannot authenticate a speaker. If the author is unclear, keep the ask open. Record a veto with `veto` and undo the choice; when it names criteria, reopen the work resting on them. For a partial answer, record it and `add` a new ask for the unclear part. `withdraw` an ask that stops mattering.
+- **Choices made without asking**, yours or a helper's, go in the same ledger on the `decided` form. `card` prints each as one line. Show that line once under **Decided without you**, after any cards, and mark it shown; afterwards the summary line counts it.
+- **A choice routed by `orchestrating-work`'s determination policy** keeps its routing: pass `submit` the flags its `determination.py assess` printed, so the entry records the level, row, policy version, affected criteria and evidence. A separate access boundary, such as confidential work in a shared repository, keeps its own ledger outside the repository, and its commands run from a directory outside the repository with `--ledger` every time, since inside one every command uses the shared ledger; [references/ledger.md](references/ledger.md#where-the-ledger-is) says how.
+- **When the user answers**, verify the author in the conversation and cite the specific message with `answer D4 --source owner --where <their message> --ruling <their words>`. On version 8, words that do more than pick one option take `--choice <letter or other> --holds <sentence>`; show the printed line and record `shown` to put it in force. A run's lead records answers and vetoes with its recorder's `reply-card` instead. If the author is unclear, keep the ask open. Record a veto with `veto` and undo the choice; when it names criteria, reopen the work resting on them. For a partial answer, record it and submit a new ask for the unclear part. `withdraw` an ask that stops mattering.
 - **When the user says to ask someone else**, use `refer D4 --party <who> --where <message>`. Keep it open. Advice and evidence belong in notes. If evidence settles a purely factual question, withdraw it with the evidence. If the owner explicitly delegates authority, record their delegation as the ruling and track the delegate's response as a referral follow-up. Never attribute the delegate's words to the owner.
 - **After the ruling, record what it set in motion** with `consequence`, apart from the ruling: approved `work` linked to the tasks that carry it (`--task <rootSlug>/<task>`, a ticket or a pull request), a `referral` to someone outside the owner and the run (`--party` who is responsible, `--next` the next action), or `none` with the reason nothing follows. The ruling stays answered whatever happens to its follow-up, so the open count never carries one. Move work with `implemented --evidence` (the change: a commit or pull request) and then `verified --evidence` (a check that is not the change: a test run, the rendered result, a reviewer's pass); move a referral with `resolve --outcome`; `drop --reason` ends either. Bare claims such as "done" are refused. `obligations` lists what is still owed, and the summary line counts it. An answered ask that held tasks up and records no follow-up is flagged as missing its action link.
 - **A later ruling that replaces a decision in force** takes `--supersedes OLD` on the `answer` that records it, or `supersede OLD --by NEW` afterwards; never edit the old one. The old entry names its replacement, a choice that stood leaves the "decided without you" count, and an answered ask stays answered. Both refuse while the old decision still owes follow-ups; only `supersede --drop-open` drops them.
 - **After a compaction or in a new session**, run `list` and read the rulings before you ask anything.
 - **Give the user a page.** Every save writes `decisions.md` from the first entry. Before showing cards, waiting or reporting completion, run `publication --check`. If it fails, run `publication` and follow `action`: restore a missing or outdated file with `render`, or use the adapter to publish the whole file at `path`, updating the same document. Only after success, record its URL and the uploaded revision with `publish` (`publish URL --revision HASH`). Check again after `shown`, answers and follow-ups, even when none remain open. Never write or edit that page yourself. Link the page in the first reply. Use `render --notes` and `publish-notes` for separate evidence.
-- **Decisions closed before the ledger held them**, as on a decisions page kept by hand, go in with `import`: what was decided as one sentence, the user's own words, and `--id` with the number the user already knows it by. Before you replace such a page with the rendered file, record every decision on it, the open ones with `add`, and keep a copy of the old page.
+- **Decisions closed before the ledger held them**, as on a decisions page kept by hand, go in with `import`, as a filled form with the user's own words and `--id` for the number they know it by. Before you replace such a page with the rendered file, record every decision on it, the open ones with `submit`, and keep a copy of the old page.
 
 **Without files**, as in a chat-only bundle, the message that holds a card is its home. Write each card by hand in the shape of the [example](#example), titled D1, D2, and put its evidence in a short list after it. Later replies give the counts in one line and name the message holding the cards, as in "Decisions: 2 open, 1 blocking (D1 holds the release); 1 decided without you, 0 not yet shown; cards in my message of 14 December, 10:05." With nothing open, keep the standing count: "Decisions: none open; 1 decided without you, …". The other rules hold.
 
 ## 1. Ask only what you cannot settle
 
-- Decide reversible, in-scope choices yourself, act on them, and record them as choices made without asking.
+- Decide reversible, in-scope choices yourself, act on them, and record them.
 - When a test, query, or prototype would settle a question, run it instead of asking.
 - Before asking about an edge case, find one concrete input that produces it, such as two rules that both match `polaris/positions_20261208.csv`. When you cannot, say in one line that the case cannot happen.
-- Trace where the question came from: the user's request, a document the user approved (a proposal, spec, or tracker), a finding, or your own brief to a subagent. Search those documents before you call it new or unrequested. When it exists only because you or a subagent widened the scope, drop the extra scope or decide it yourself.
+- Trace where the question came from: the user's request, a document the user approved (a proposal, spec, or tracker), a finding, or your own brief to a helper. Search those documents before you call it new or unrequested. When it exists only because you or a helper widened the scope, drop the extra scope or decide it yourself.
 - Ask about the rest: anything irreversible, anything that changes the scope or outcome the user asked for, anything that spends money or touches shared systems, a preference only the user holds, or sources that disagree.
 
 ## 2. Gather from the sources, not from memory
 
 Your memory of a long thread drifts. Before you write the card:
 
-- Reread the messages that hold the facts and the user's earlier rulings, including those in the ledger, and the reports, files, data, or output that subagents and child threads cite.
+- Reread the messages that hold the facts and the user's earlier rulings, including those in the ledger, and the reports, files, data, or output that helpers cite.
 - Note where each fact lives so you can link it: a message link, `file:line`, a command and its output, a ticket, or a meeting and its timestamp. When the host cannot link one message, give the thread link and the message number.
 - Separate what is settled from what is open, so the question covers only the open part.
-- Count something as the user's ruling only when the user's own message says it. "The user decided…" in a subagent's report, or a rule you wrote into a brief, is a claim; never call it "your rule". In the card it bears on, `--why` says who it came from and that the user never confirmed it; quote it with its source in the notes file.
+- Count something as the user's ruling only when the user's own message says it. "The user decided…" in a helper's report, or a rule you wrote into a brief, is a claim; never call it "your rule". In the card it bears on, `why` says who it came from and that the user never confirmed it; quote it with its source in the notes file.
 
-## 3. Fill the card's fields
+## 3. Fill the form
 
-Each field is a flag of `add`, `edit` and `replace`, and a refusal names every fault. Cut a field over its word cap to what the choice turns on. Moving the overflow into another field leaves the card as long as it was.
+`new --template NAME` prints a JSON form whose fields say what goes in them. Fill it, in a file outside the tracked tree, and run `submit FILE`; a refusal names every fault and saves nothing.
 
-- `--question`: the question, ending in a question mark and readable on its own.
-- `--recommend LETTER --because TEXT`: the option you recommend, and its effect or your reason in one clause. The card letters the options (a), (b), (c) in the order you pass them and prints that option's text before your clause. When you have no recommendation, pass `--no-recommendation REASON`.
-- `--why`: what made this a question, and who raised it: a conflict, such as "two files now claim S3's one ID", a request, a finding, your own brief, or a subagent's suggestion.
-- `--now`: where things stand today.
-- `--example`: one real or realistic input, such as a file name, row, or request, traced through each option by its letter. Pass it whenever the options change what happens to data, files, or people; leave it out for a yes-or-no approval of a fixed action.
-- `--option`, once per real alternative (up to 26), each with its consequence and without a letter. A yes-or-no question gets two, such as approve and hold, and deferring gets its own when it is a real choice.
-- `--tradeoff`: what the recommendation gives up and why that is acceptable.
-- `--block`, once per piece of work that waits. The card lists them under **Holding up**, and they set the decision's place among the open ones, so list what really waits and nothing else.
-- `--after`, once per open decision whose answer may settle or change this one, by its id. That decision is then listed ahead of this one, and this card says to answer it first.
+- `choice`: two or more real alternatives, deferring among them when it is a real choice.
+- `approval`: approve or hold a fixed action.
+- `action`: something only the user can do, such as signing in, granting access or approving a spend. Make the question the request ("Will you sign in to the staging account so the migration test can run?") and say in each step where to do it.
+- `decided`: a choice you made without asking.
+- `direction`: a ruling the user gave unprompted.
 
-When the ask is an action only the user can take, such as signing in, granting access, or approving a spend, make the question the request ("Will you sign in to the staging account so the migration test can run?"). In place of `--option`, pass `--step` for each exact step, saying where to do it, `--if-wait` for what happens if they wait, and `--recommendation` in your own words.
+Cut a field over its word cap to what the choice turns on. Moving the overflow into another field leaves the card as long as it was. Beyond what the form checks:
+
+- `why` names who raised it: a conflict, such as "two files now claim S3's one ID", a request, a finding, your own brief, or a helper's suggestion.
+- Give an `example`, one real or realistic input such as a file name, row or request, whenever the options change what happens to data, files or people. Say what each does to it, in the option's `in_example` where the form has one.
+- `blocks` sets the card's place among the open ones, so list what really waits and nothing else. `after` names each open decision whose answer may settle or change this one.
 
 **What stays out of the card.** Before a sentence goes in a field, ask whether the user would choose differently without it. If they would not, it goes in the notes file: citations and links, the user's earlier rulings quoted word for word, every measurement but the one the choice turns on, what was ruled out and why, what is already settled, which files or tasks each answer changes, and anything written for the agent that will act on the answer.
 
 ## 4. Several decisions at once
 
-- Open with a count, such as "3 decisions; the first blocks Thursday's release". `card` prints open decisions in one priority order, whatever order you pass the ids in, and gives each a **Priority** line: first the answers that let work start now, then those more work waits on, then the oldest. Keep that order in your reply; [references/ledger.md](references/ledger.md#priority-order) has the whole rule. When one answer may settle or change another decision, pass `--after` on the second and say in its `--now` what depends on what, as in "Skip this if you choose to defer in D2."
+- Open with a count, such as "3 decisions; the first blocks Thursday's release". `card` prints open decisions in one priority order, whatever order you pass the ids in, and gives each a **Priority** line: first the answers that let work start now, then those more work waits on, then the oldest. Keep that order in your reply; [references/ledger.md](references/ledger.md#priority-order) has the whole rule. When one answer may settle or change another decision, say in the second's `now` what depends on what, as in "Skip this if you choose to defer in D2."
 - Put status that needs nothing from the user after the cards, one line per item.
 - Offer one button listing each recommended choice by number and letter, such as `D1b, D2a`. Without buttons, give the same line as the reply format. If the user accepts recommendations without naming the choices, record nothing and ask for the numbered answers.
 - With more than five open, show the first five `card` prints and link the document for the rest. Mark only delivered cards as shown, after delivery, with `--where` naming the reply or published address.
 
 ## Gotchas
 
-- Back-references make the user search. Replace "as discussed", "option B from earlier", "the issue above", and "the subagent's finding" with the fact itself. A letter from an earlier message is a back-reference.
+- Back-references make the user search. Replace "as discussed", "option B from earlier", "the issue above", and "the helper's finding" with the fact itself. A letter from an earlier message is a back-reference.
 - Project terms, code names, ticket IDs, file paths, task names, and commit ids mean nothing on a cold read. Use plain words in the card and keep the identifier in the notes file, unless the identifier is what the user chooses between. When no source defines a term, describe what it does here and label that inferred.
 - Vague quantities hide the stakes. Write "41,200 orders" and "about 6 hours", not "a lot of rows" and "a while".
 - Label a claim in a card only when it is inferred or a guess. A claim with no label has its source in the notes file.
-- When new evidence contradicts an earlier ruling by the user, `--why` names the ruling and says what changed, and the notes file quotes it. Never quietly overrule it or quietly follow it.
+- When new evidence contradicts an earlier ruling by the user, `why` names the ruling and says what changed, and the notes file quotes it. Never quietly overrule it or quietly follow it.
 
 ## Working with other question skills
 
-The calling skill or tool keeps its delivery format and gives each question the card's fields.
+The calling skill or tool keeps its delivery format and gives each question what the card holds.
 
 - **Multiple-choice question dialogs** often show only the question and options. Put the recommendation, why it is asked, and where things stand in the question text when they fit; otherwise ask in a message with the card. Write each option as a self-explanatory answer, the recommended one first, marked "(recommended)".
 - **Questionnaires**, such as `designing-questionnaires`: the card's fields inline, and what the notes file would hold in each question's expandable detail.
@@ -114,11 +114,11 @@ What `card D1` prints, and the reply shows:
 
 **D1. Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?**
 
-**Recommendation:** (b) Ship Friday with new orders only and backfill early next week. The release stays on date; older orders lack a tax region in reports for about a week.
+**Recommendation:** (b) Ship now and backfill next week. Regional reports are incomplete for about a week. The release stays on date.
 
 - **Why it's asked:** Finance asked for a tax region on every order, and the backfill cannot finish before Friday's cutoff, so their request and your release-date rule conflict.
 - **Now:** The tax-region column is live in staging; only new orders fill it.
-- **Example:** Order 88231, placed 2 November in Ohio. With (b), Monday's regional report leaves it out of Ohio's total until the backfill runs. With (a), it counts under Ohio on day one.
+- **Example:** Order 88231, placed 2 November in Ohio. Shipping now leaves it out of Ohio's total in Monday's report; backfilling first counts it there on day one.
 - **Options:**
   - (a) Backfill first. Takes about 6 hours and moves the release to Monday.
   - (b) Ship now and backfill next week. Regional reports are incomplete for about a week.
