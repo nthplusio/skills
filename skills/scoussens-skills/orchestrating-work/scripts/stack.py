@@ -430,6 +430,11 @@ def moves(run, top, target, known, commit):
             return how, next((b for b, head in refs.items() if head == commit and b != name), None), commit
 
 
+def plain(target, known):
+    """A branch however a lead spells it: in any case, with a remote, refs/ or heads/ before it or a slash after it."""
+    return re.sub(r"^heads/", "", bare((target or "").casefold().strip("/"), {name.casefold() for name in known}))
+
+
 def openings(run, data):
     """Every pull request a run of this goal recorded as opened."""
     found = list(data["operations"])
@@ -445,7 +450,7 @@ def opened(run, data, top, target, known, commit):
     the owner's branches or the run's plan record hold is not the pull request's. The base is the lead's word. An opening
     from before it was asked for names none, and one whose head branch is gone from the remote is closed."""
     remote, name = remote_of(target, known), bare(target, known)
-    found = [op for op in openings(run, data) if bare(op.get("base"), known).casefold() == name.casefold()]
+    found = [op for op in openings(run, data) if op.get("base") and plain(op["base"], known) == plain(target, known)]
     if not found or not top or not commit or recorder.commit_of(top, commit) != commit:
         return None
     refs, default = (heads(top, remote) or copies(top, remote))[:2]
@@ -454,8 +459,10 @@ def opened(run, data, top, target, known, commit):
     held = known_here(top, [*guarded(run, refs, default, known), refs.get(name)])
     new = outside(top, commit, held)
     for op in found:
-        at, source = remote_of(op["target"], known), bare(op["target"], known)
-        if not (head := (refs if at == remote else (heads(top, at) or copies(top, at))[0]).get(source)):
+        at, head_branch = remote_of(op["target"], known), plain(op["target"], known)
+        there = refs if at == remote else (heads(top, at) or copies(top, at))[0]
+        source, head = next(((b, c) for b, c in there.items() if plain(b, known) == head_branch), (None, None))
+        if not head:
             continue
         adds = outside(top, head, held)
         if adds is None:

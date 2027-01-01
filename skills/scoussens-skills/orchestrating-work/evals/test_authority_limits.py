@@ -1103,6 +1103,15 @@ class Opened(authority.Stack):
         self.workspace = first
         self.pushed(INTO, self.tip)
 
+    def test_its_head_counts_however_the_opening_spells_it(self):
+        self.record()
+        for head in (TOP.upper(), f"origin/{TOP.upper()}", f"heads/{TOP}", f"{TOP}/", f"refs/heads/{TOP}"):
+            with self.subTest(head):
+                op = self.effect("open-pr", head, "--base", INTO)["operation"]["id"]
+                self.assertIn("is a merge", self.denied("push", INTO, "--commit", self.tip))
+                self.ok("effect", "--settle", op, "--outcome", "absent", "--evidence", "none there", *self.write_args())
+        self.effect("push", INTO, "--commit", self.tip)
+
     def test_an_opening_after_the_intent_stops_the_push_at_its_check(self):
         self.record()
         op = self.effect("push", INTO, "--commit", self.tip)["operation"]["id"]
