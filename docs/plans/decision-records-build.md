@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build 37f0e27392a039864593922c2460b5ce21fe57855b11d053e5990cb8e746a9b7 -->
+<!-- orchestration-plan: decision-records-build cc5ab1f8e8184f061fd5dd352a38e7e0c85a22f2836ebc41d5fbc53d589d6bb9 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -457,7 +457,7 @@ orchestrate the work
   - Every test in test_authority_limits.py, test_kickoff_authority.py and test_goal_gate.py passes with what it asserts about allowed and refused effects unchanged; the handoff lists each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and on 3.11, and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 25 words.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- check-base (pending): Show whether a lead can bring a pull request's head to its base branch without what a merge needs, and whether a run below still acts on a kickoff answer the owner edited above.
+- check-base (failed): Show whether a lead can bring a pull request's head to its base branch without what a merge needs, and whether a run below still acts on a kickoff answer the owner edited above.
   - Depends on: kickoff-authority, authority-base
   - For each attempt to push, open a pull request or merge in a run below after the owner edited a kickoff answer or a ruling above and the lead above ran a command that reads the owner's messages, the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted; it shows the same action authorized after the answer is given again.
   - For each attempt to bring the head of a pull request to its recorded base branch as a push, the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
@@ -478,7 +478,7 @@ orchestrate the work
   - A version 7 ledger with no records beside it and a version 8 ledger behave as on the starting commit: every test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - The five copies of decisions.py are identical, and `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with growth of at most 30 words.
   - Verify: `npm run verify` with the session variables unset, in the full checkout on Python 3.12 and 3.11 and in a depth-1 clone on 3.12.
-- unbound-rebind (running): Give a run whose reserved titles are unbound a supported way back to accepting plan changes, without a walk through older plans that erases finished work and without recording any start the recorder did not witness.
+- unbound-rebind (success): Give a run whose reserved titles are unbound a supported way back to accepting plan changes, without a walk through older plans that erases finished work and without recording any start the recorder did not witness.
   - A test builds a seated run in which a worker was listed working under a task's title with no reserve recorded and two later syncs left that task's entry unchanged; on the starting commit `reserve --reuse` of that handle under the current plan is refused and `sync` of a plan that adds one task is refused, and on the head `reserve --reuse` and `dispatch` are accepted, the start is recorded at the first sighting with no prepared send, `complete` takes the handoff, and the same `sync` is then accepted.
   - When the task's seat, model, proof limits, paths or issued brief differ from what the title was bound with, `reserve --reuse` is refused as on the starting commit and the refusal names what differs; a bind is also refused for a handle no complete listing saw working under the title, and without the worker's saved copy of the brief. A test shows each.
   - A task with a recorded result that a synced plan lacks and a later sync returns with an unchanged entry keeps its status, result, verification, integration and handoff pointer; a task whose entry changed while it was away is restored as pending as on the starting commit. The first test fails on the starting commit of this task.
@@ -491,7 +491,7 @@ orchestrate the work
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
   - For each attempt to keep a result across a sync there and back after the task's entry, type, criteria or starting ref changed, the handoff gives the commands and shows the result cleared, or a defect; it shows the result kept when the entry is unchanged.
   - The handoff shows a run with unbound titles bound to older plans brought back to an accepted `sync` of an edited plan with no walk through older plans, or names the step that failed, and shows a run with no unbound title and an unseated run unchanged against the starting commit.
-- unbound-settle (pending): Let a lead close an unbound title that cannot be bound truthfully, keeping on record the start that was witnessed and recording nothing that was not, so that the run takes plan changes again.
+- unbound-settle (running): Let a lead close an unbound title that cannot be bound truthfully, keeping on record the start that was witnessed and recording nothing that was not, so that the run takes plan changes again.
   - Depends on: unbound-rebind
   - A test builds a seated run in which a worker was listed working under a title that a later sync retired with no issued brief, and a brief was issued under the next title; on the starting commit of this task `release` of it is refused and `sync` of a plan that adds one task is refused, and on the head `release --task T --evidence TEXT` is accepted and the same `sync` is then accepted.
   - After that release the run's records hold the handle, the observation that saw it working, the time of the first sighting and the evidence text; the launch count and the open worker slots `next` reports are what they were before the release, until the handle is closed; and the task is pending with no attempt, start, brief, send or result recorded. A test shows each.
@@ -557,6 +557,8 @@ orchestrate the work
 - D109: standing · A push to a task's own branch counts as that task's work only for what its worker handed off; a commit the lead records with integrate does not.
 - D110: standing · An unbound title that cannot be bound is released with its witnessed start kept: the start stays counted, the worker stays on record, the task is not marked started.
 - D111: standing · A push to a pull request's recorded base is a merge when it brings any of that pull request's commits, also when another run of the goal opened it.
+- D112: standing · An opening records its head commit and each later head; a push bringing any commit under those heads to the base is a merge, wherever the branch points now.
+- D113: standing · A run below stops when any run of the goal above has noticed an owner's edited answer, not only the run it is tied to.
 
 [Decision ledger](../../.nthplusio-skills/decisions.json)
 
