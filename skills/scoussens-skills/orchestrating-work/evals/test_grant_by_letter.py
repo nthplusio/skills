@@ -10,7 +10,7 @@ import test_acceptance
 import test_claude_messages
 import test_harness_neutral
 import test_intake
-from test_run import ago, filed
+from test_run import ago, asked, filed, imported
 import decisions  # test_run puts the skill's scripts on the path
 import lifecycle
 import presentation
@@ -29,7 +29,7 @@ def permission_card(grant=GRANT, block="one/dates"):
 
 def records_only(ledger):
     """Turn the run's ledger into version 8, the only one with a place for a grant. D1 is a closed question."""
-    ledger("import", "--kind", "ask", "--question", "Which editor?", "--withdrawn", "Settled", "--at", ago(5))
+    ledger("import", asked("Which editor?")[1], "--withdrawn", "Settled", "--at", ago(5))
     ledger("migrate")
 
 
@@ -150,7 +150,7 @@ class AmpLetters(Letters, test_intake.CardFixture):
     def test_a_later_ruling_that_supersedes_the_answer_ends_the_grant(self):
         self.ask()
         self.reply_to(self.say_line("D2a"), "D2a")
-        self.ledger("import", "--kind", "ask", "--question", "Push now?", "--ruling", "Not yet", "--where", "M-9", "--at", ago(0))
+        self.ledger(*imported("Push now?", "Not yet", where="M-9", at=ago(0)))
         self.ledger("supersede", "D2", "--by", "D3", "--reason", "Changed", "--drop-open")
         self.effect(call=self.refused)
 
@@ -243,7 +243,7 @@ class NoReader(test_harness_neutral.Unobserved):
     def test_a_letter_is_refused_and_the_typed_line_still_grants(self):
         self.assertIn(self.line, self.claim("D2", call=self.refused_claim))
         self.decide("shown", "D2", "--where", "message-1")
-        self.decide("answer", "D2", "--ruling", "yes", "--choice", "a", "--source", "owner", "--where", "message-2")
+        self.decide("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", "message-2")
         self.settle()
         self.assertIn(self.line, self.link("D2", call=self.refused))
         effect = ("effect", "--intend", "push", "--target", "feature")
