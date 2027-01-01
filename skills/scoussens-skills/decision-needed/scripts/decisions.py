@@ -1215,6 +1215,27 @@ def lay_out(path, ledger):
     write_atomically(path, encoded(ordered(settings)), keep_previous=False)
 
 
+def unfinished_migration(path):
+    """What a one-file ledger with records beside it needs before anything may save to it; None for any other. A
+    migrate that stopped before its settings replaced the file leaves every record as migrate writes it from the
+    file. A merge that kept the file of a branch that had not migrated leaves records that hold something else."""
+    found = record_paths(path)
+    try:
+        if not found or not path.exists() or in_records(path):
+            return None
+        records = divided(load(path))[1]
+    except Refusal:
+        return None  # a file that cannot be read has its own repair
+    ledger, name = shlex.quote(str(path)), path.name
+    if all(ident in records and file.read_bytes() == encoded(records[ident]) for ident, file in found.items()):
+        return (f"a migration stopped part way: records are beside {name}, which still holds the ledger. Finish it with "
+                f"decisions.py migrate --ledger {ledger}")
+    copy = shlex.quote(str(record_path(path, "D1").with_name("merge-2.json")))
+    return (f"a migration stopped part way: the records beside {name} hold what it does not, as after a merge with a "
+            f"branch that had not migrated. Copy the migrated branch's {name} to {copy}, then run decisions.py migrate "
+            f"--merge {copy} {ledger} --ledger {ledger}, and delete the copy")
+
+
 def save(path, ledger):
     """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. A version 8
     ledger is written as its records that changed, a new one refused when its file exists. No save moves a ledger to version 8. When the
@@ -1225,6 +1246,8 @@ def save(path, ledger):
         raise Refusal(f"nothing was saved: {found[0]}, which decisions.py would refuse to read back; correct the "
                       "value you passed, or report this as a fault in decisions.py")
     path = Path(path)
+    if why := unfinished_migration(path):
+        raise Refusal(f"nothing was saved: {why}")
     moved = None if isinstance(ledger, Ledger) else earlier_cards(path)
     for ident, card in (moved or {}).items():
         target = notes_path(path, ident)
@@ -3768,6 +3791,8 @@ def main(argv=None):
     try:
         args = build_parser().parse_args(argv)
         args.func(args)
+        if why := unfinished_migration(ledger_path(args)):  # a command that only read ran all the same
+            print(f"note: {why}", file=sys.stderr)
     except Refusal as refusal:
         print("error: " + " ".join(str(refusal).split()), file=sys.stderr)
         return 1
