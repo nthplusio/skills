@@ -12,6 +12,7 @@ the view, so asking again, or in another order, gives the same answer. A writer 
 lifecycle.py says what the host showed, planning.py ranks the seats and launch_policy.py holds the owner's ceiling.
 run.py records the outcome and words the lead's next step."""
 
+import re
 import shlex
 from fnmatch import fnmatchcase
 from functools import lru_cache
@@ -226,7 +227,7 @@ def first_refusal(snapshot, assignment, handle, stage, at):
             if state.get("conflict"):
                 return refuse("brief", f"reconcile conflicting inbox copies for {handle}. Do not send work again")
             moved = stage == "reserve" and binding and binding.get("plan") != assignment["plan"]
-            if not (inbox := state.get("inbox")) or moved and not inbox.get("assigns"):
+            if not (inbox := state.get("inbox")) or moved and not inbox.get("says"):
                 return refuse("brief", f"retrieve {handle}'s saved brief and observe --inbox {shlex.quote(handle)} FILE "
                               "with a complete listing. Do not send work again")
             if not assignment["issued"]:
@@ -235,7 +236,7 @@ def first_refusal(snapshot, assignment, handle, stage, at):
             if handle in assignment["excluded"]:
                 return refuse("independence", f"{handle} contributed to the work; choose an independent worker")
             if moved:
-                if inbox["assigns"] != assignment["assigned"]:
+                if not (assignment["assigned"] and re.fullmatch(assignment["assigned"], inbox["says"])):
                     return refuse("assignment", f"restore the original issued brief for {name}: the current plan would "
                                   "brief it differently, or what it checks has a later attempt. Do not send work or "
                                   "launch again")

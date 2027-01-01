@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -572,18 +573,10 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
 
 
 def assigned(text):
-    """A digest of what a brief says from the run's goal to its working rules: the goal, the task, its boundaries and
-    its criteria. Neither how to report, where to save the brief, another task's new criteria nor the place another
-    task's result is at changes it."""
-    found = re.search(r"^## The run's goal.*?(?=^## Working rules$)", text, re.M | re.S)
-    return found and sha(unplaced(own_criteria(found[0])))
-
-
-def unplaced(text):
-    """text without where a check looks and where the results it builds on are, which move as those tasks go on."""
-    text = re.sub(r"(?<=^Check it at: )\S+(?=\n(?:Its recipe: |\n## Criteria$))", "", text, flags=re.M)
-    return re.sub(r"(?<=^## Results you build on\n)(?:- .*\n)+(?=\n\Z)",
-                  lambda found: re.sub(r": \S+$", "", found[0], flags=re.M), text, flags=re.M)
+    """What a brief says from the run's goal to its working rules: the goal, the task, its boundaries and its criteria.
+    Neither how to report nor where to save the brief is in it."""
+    found = re.search(r"^## The run's goal.*(?=^## Working rules$)", text, re.M | re.S)
+    return found and found[0]
 
 
 def own_criteria(text):
@@ -592,8 +585,10 @@ def own_criteria(text):
 
 
 def current_assignment(run, name, issued):
-    """assigned() of the brief the current plan gives name, with the decisions and candidate the issued one named. A
-    final check answers to every criterion, so its block must also be the one it was issued, as at dispatch."""
+    """A pattern that assigned() of a saved copy must match to say what the current plan's brief for name says, with
+    the decisions and candidate the issued one named. Only what brief_text itself writes about where another task's
+    result is, and the digest of every task's criteria, may differ. A final check answers to every criterion, so its
+    block must also be the one it was issued, as at dispatch."""
     record = {**run.quality, "briefs": {**run.quality["briefs"], name: issued}}
     _, task = task_scopes(run.plan, name)
     if task["type"] == "verifier":  # a check briefed before a later attempt of what it checks was not briefed on it
@@ -606,8 +601,13 @@ def current_assignment(run, name, issued):
             and sha(block(record, run.plan, run.ledger, name)) != issued.get("criteria")):
         return None
     excludes = (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ())
-    return assigned(brief_text(record, run.plan, run.ledger, run.meta, run.rows, name, None, "",
+    slot = os.urandom(8).hex()  # stands for what may differ, and no text of the plan's can hold it
+    rows = {n: row if n == name else {**row, "integration": None, "headCommit": None, "branch": slot}
+            for n, row in run.rows.items()}
+    says = assigned(brief_text(record, run.plan, run.ledger, run.meta, rows, name, None, "",
                                issued.get("candidate", {}).get("commit"), excludes))
+    says = says.replace(f"(criteria {criteria_digest(record)})", f"(criteria {slot})")
+    return r"\S+".join(map(re.escape, says.split(slot)))
 
 
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):

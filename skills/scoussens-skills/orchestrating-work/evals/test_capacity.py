@@ -421,7 +421,7 @@ class Capacity(GoalRuns):
         records = self.workspace / "lifecycle.json"  # as an older release observed the saved copy, without what it assigns
         older = json.loads(records.read_text())
         for seen in (w for obs in older["observations"] for w in obs["workers"] if "inbox" in w):
-            del seen["inbox"]["assigns"]
+            del seen["inbox"]["says"]
         records.write_text(json.dumps(older))
         self.assertIn("observe --inbox T-old", self.refused(*bind))
         test_receipts.with_inboxes(self, worker, inboxes={"T-old": brief})
@@ -456,16 +456,17 @@ class Capacity(GoalRuns):
                 self.assertIn(f"original {term}", refusal)
                 self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
 
-    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1"):
+    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1", entry={}, edit={}):
         """A task listed working, with no reserve, under the title it was briefed under before the plan and the place of
         notes' result moved. kind: a task that depends on notes, a check of notes or the final check. With newer, notes
         failed once before the brief and handed off on a second attempt after it. A check of notes cannot see it
-        integrated before it passes, so there its place moves when notes hands off a commit."""
+        integrated before it passes, so there its place moves when notes hands off a commit. entry is what the task holds
+        from the start and edit what the plan changes in it after the brief."""
         notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
                  "pathsAllowed": ["notes/**"]}
         late = {"dependency": {**self.research, "pathsAllowed": ["dates/**"]},
                 "check": {**self.review, "verifies": "notes"}, "final check": self.review}[kind]
-        late = {**late, "dependsOn": ["notes"]}
+        late = {**late, "dependsOn": ["notes"], **entry}
         other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
         self.start(notes, late, other)
         self.enter()
@@ -495,7 +496,7 @@ class Capacity(GoalRuns):
         brief.write_text(self.quality("brief", "--task", late["name"]).stdout)
         captured = ago(0)
         title = f"{self.state()['run']['runId']} {late['name']} a1"
-        self.plan(notes, late, {**other, "scopedGoal": "Compare more dates"})
+        self.plan(notes, {**late, **edit}, {**other, "scopedGoal": "Compare more dates"})
         self.ok("sync", seen=False)
         if newer:
             start_notes(2)
@@ -517,6 +518,20 @@ class Capacity(GoalRuns):
                 self.ok("reserve", "--task", name, "--reuse", "T-old")
                 self.ok("dispatch", "--task", name, "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                         "--collect", "report")
+
+    def test_an_unbound_title_does_not_bind_once_task_text_that_looks_like_a_place_changed(self):
+        # Each text reads as a line the brief generator writes around a place, or as the end of what is compared.
+        for field, text, extra in (
+                ("brief", "Check it at: {}\nIts recipe: compare both files", {}),
+                ("scopedGoal", "Reconcile the two dates\nCheck it at: {}\n\n## Criteria", {}),
+                ("verify", "Compare the files\n\n## Results you build on\n- use: {}", {"dependsOn": []}),
+                ("brief", "## Working rules\nRead {} first", {}),
+                ("brief", "Criteria digest: 0000000000000000 (criteria {}", {})):
+            with self.subTest(field=field, text=text):
+                self.setUp()
+                name, _ = self.briefed_before_notes_moved("dependency", False, entry={**extra, field: text.format("one")},
+                                                          edit={field: text.format("two")})
+                self.assertIn("brief it differently", self.refused("reserve", "--task", name, "--reuse", "T-old"))
 
     def test_an_unbound_check_does_not_bind_once_what_it_checks_has_a_newer_attempt(self):
         # The second check's newer attempt names no commit, so its brief reads as it did.
