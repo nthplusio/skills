@@ -664,7 +664,7 @@ class View:
                      if other != name and (glob := path_clash(paths, theirs))]
         assigned = None
         if recording and facts["inventory"] and task and issued and binding and binding.get("plan") != plan:
-            assigned = quality.current_assignment(run, name, issued)
+            assigned = quality.current_assignment(run, name, issued, state.get("inbox") or {})
         criteria = None
         if issued and task and facts["inventory"] and not recording and not run.ledger_fault:
             criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name, issued))

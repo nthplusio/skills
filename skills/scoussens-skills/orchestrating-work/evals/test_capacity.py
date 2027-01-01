@@ -7,7 +7,7 @@ import sys
 
 from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SKILL, SONNET, ago, decided, task
+from test_run import DECISIONS, SKILL, SONNET, ago, choices, decided, filed, task
 import test_operations
 import test_receipts
 
@@ -456,19 +456,21 @@ class Capacity(GoalRuns):
                 self.assertIn(f"original {term}", refusal)
                 self.assertFalse([other for other in changes if other != term and f"original {other}" in refusal], refusal)
 
-    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1", entry={}, edit={}):
+    def briefed_before_notes_moved(self, kind, newer, commit="3f2a9c1", entry={}, edit={}, top={}, later={},
+                                   notes_edit={}, before=lambda: None, received=str):
         """A task listed working, with no reserve, under the title it was briefed under before the plan and the place of
         notes' result moved. kind: a task that depends on notes, a check of notes or the final check. With newer, notes
         failed once before the brief and handed off on a second attempt after it. A check of notes cannot see it
         integrated before it passes, so there its place moves when notes hands off a commit. entry is what the task holds
-        from the start and edit what the plan changes in it after the brief."""
+        from the start and edit what the plan changes in it after the brief. top and later do the same for the plan's own
+        fields, and notes_edit changes notes. before runs ahead of the brief; received makes the worker's copy of it."""
         notes = {**self.research, "name": "notes", "seatReason": "Record what was compared",
                  "pathsAllowed": ["notes/**"]}
         late = {"dependency": {**self.research, "pathsAllowed": ["dates/**"]},
                 "check": {**self.review, "verifies": "notes"}, "final check": self.review}[kind]
         late = {**late, "dependsOn": ["notes"], **entry}
         other = {**self.research, "name": "other", "seatReason": "Investigate the alternate source"}
-        self.start(notes, late, other)
+        self.start(notes, late, other, **top)
         self.enter()
         self.observe()
 
@@ -492,11 +494,13 @@ class Capacity(GoalRuns):
             end_notes(1, "error")
         elif kind != "check":
             end_notes(1)
+        before()
         brief = self.root / "original.md"
-        brief.write_text(self.quality("brief", "--task", late["name"]).stdout)
+        brief.write_text(received(self.quality("brief", "--task", late["name"]).stdout))
         captured = ago(0)
         title = f"{self.state()['run']['runId']} {late['name']} a1"
-        self.plan(notes, {**late, **edit}, {**other, "scopedGoal": "Compare more dates"})
+        self.plan({**notes, **notes_edit}, {**late, **edit}, {**other, "scopedGoal": "Compare more dates"},
+                  **{**top, **later})
         self.ok("sync", seen=False)
         if newer:
             start_notes(2)
@@ -518,6 +522,73 @@ class Capacity(GoalRuns):
                 self.ok("reserve", "--task", name, "--reuse", "T-old")
                 self.ok("dispatch", "--task", name, "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
                         "--collect", "report")
+
+    def bind(self, name, brief):
+        self.ok("reserve", "--task", name, "--reuse", "T-old")
+        self.ok("dispatch", "--task", name, "--handle-id", "T-old", "--brief", brief, "--route", "transfer",
+                "--collect", "report")
+
+    def cannot_bind(self, name):
+        self.assertIn("brief it differently", self.refused("reserve", "--task", name, "--reuse", "T-old"))
+
+    def test_an_unbound_check_binds_with_its_evidence_line_only_while_that_line_holds(self):
+        for kind, notes_edit in (("check", {}), ("final check", {}), ("check", {"evidence": "used"}),
+                                 ("final check", {"evidence": "used"})):
+            with self.subTest(kind=kind, notes_edit=notes_edit):
+                self.setUp()
+                name, brief = self.briefed_before_notes_moved(kind, False, notes_edit=notes_edit)
+                self.assertIn("Evidence this check needs: notes needs unit-test-verified.", brief.read_text())
+                if notes_edit:
+                    self.cannot_bind(name)
+                else:
+                    self.bind(name, brief)
+
+    def test_an_unbound_title_is_bound_by_what_the_run_may_do_now(self):
+        push = {"pushBranches": True, "openPullRequest": False, "offLimits": [], "closeWorkers": False}
+        # The plan asking for more than the owner approved changes no line of the brief; the plan taking it back does.
+        for top, later, line, holds in (({}, {"authority": push}, "not allowed", True),
+                                        ({"authority": push}, {"authority": {**push, "pushBranches": False}},
+                                         "allowed", False)):
+            with self.subTest(holds=holds):
+                self.setUp()
+                name, brief = self.briefed_before_notes_moved("dependency", False, top=top, later=later)
+                self.assertIn(f"- Pushing branches is {line}.", brief.read_text())
+                if holds:
+                    self.bind(name, brief)
+                else:
+                    self.cannot_bind(name)
+
+    def settle(self, ident, question, *link, blocks=()):
+        """A tagged ask the owner answered. A brief quotes it by that tag for a task another of them blocks."""
+        form = {"template": "approval", "question": question, "why": "The lead raised it.", "now": "Nothing is built.",
+                "options": choices(("Take the first.", "Take the second."), "It is simplest."), "blocks": list(blocks),
+                "tags": ["dates"]}
+        for args in (("submit", filed(form)), ("shown", ident, "--where", "reply 1"),
+                     ("answer", ident, "--ruling", f"{ident}a", "--source", "owner", "--where", f"reply-{ident}", *link)):
+            subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
+                            self.root / ".nthplusio-skills/decisions.json"], check=True, capture_output=True, env=self.env)
+        if blocks:
+            self.link_answer(ident, "design")
+
+    def test_an_unbound_title_binds_while_what_its_brief_quotes_holds(self):
+        def before():
+            self.settle("D1", "Which calendar is used?", blocks=["demo/review"])
+            self.settle("D2", "Which time zone is used?")
+
+        added = lambda text: text.replace("\n\nEvidence this check needs:", "\n- D9 (blocks it)  Skip the last date."
+                                          "\n\nEvidence this check needs:")
+        # A later ruling leaves the quoted ones standing, so the sent text keeps them, or replaces one quoted outside the
+        # criteria block. A copy that was edited is held to what a brief written now would quote.
+        for link, received, holds in (((), str, True), (("--supersedes", "D2"), str, False), ((), added, False)):
+            with self.subTest(link=link, edited=received is added):
+                self.setUp()
+                name, brief = self.briefed_before_notes_moved("check", False, before=before, received=received)
+                self.assertIn("\n- D2 (tag dates)  Which time zone is used?", brief.read_text())
+                self.settle("D3", "Which date format is used?", *link)
+                if holds:
+                    self.bind(name, brief)
+                else:
+                    self.cannot_bind(name)
 
     def test_an_unbound_title_does_not_bind_once_task_text_that_looks_like_a_place_changed(self):
         # Each text reads as a line the brief generator writes around a place, or as the end of what is compared.

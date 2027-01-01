@@ -749,9 +749,16 @@ def own_criteria(text):
     return re.sub(rf"^({re.escape(MARKER)} \S+) \(criteria \S+$", r"\1", text, flags=re.M)
 
 
-def current_assignment(run, name, issued):
-    """A pattern that assigned() of a saved copy must match to say what the current plan's brief for name says, with
-    the decisions and candidate the issued one named. Only what brief_text itself writes about where another task's
+def written_now(run, record, name, rows, report, save_to, candidate, quoted):
+    """brief_text with what `quality.py brief` takes from the run as it stands, so that a bind compares the same words."""
+    excludes = (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ())
+    return brief_text(record, run.plan, run.ledger, {**run.meta, "authority": run.may()}, rows, name, report, save_to,
+                      candidate, excludes, verifying(run, name) if run.rows[name]["type"] == "verifier" else None, quoted)
+
+
+def current_assignment(run, name, issued, inbox):
+    """A pattern that assigned() of a saved copy must match to say what the brief for name written now says, with the
+    decisions and candidate the issued one named. Only what brief_text itself writes about where another task's
     result is, and the digest of every task's criteria, may differ. A final check answers to every criterion, so its
     block must also be the one it was issued, as at dispatch."""
     record = {**run.quality, "briefs": {**run.quality["briefs"], name: issued}}
@@ -765,12 +772,19 @@ def current_assignment(run, name, issued):
     if (task["type"] == "verifier" and not task.get("verifies")
             and sha(block(record, run.plan, run.ledger, name)) != issued.get("criteria")):
         return None
-    excludes = (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ())
+    # As at dispatch, an issued text keeps the decisions it quotes while the marks of its latest issue hold. Any other
+    # copy must quote what a brief written now would.
+    if issues := run.quality.get("issuedBriefs", {}).get(name, {}).get(inbox.get("digest")):
+        if quote_changes(run.ledger, issues[-1].get("snapshot", {})):
+            return None
+        found = re.search(rf"^{re.escape(MARKER)} .*\n\n({SNAPSHOT}(?:\n.+)*)", inbox.get("says") or "", re.M)
+        quoted = found[1] if found else ""
+    else:
+        quoted = "" if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, name)[0]
     slot = os.urandom(8).hex()  # stands for what may differ, and no text of the plan's can hold it
     rows = {n: row if n == name else {**row, "integration": None, "headCommit": None, "branch": slot}
             for n, row in run.rows.items()}
-    says = assigned(brief_text(record, run.plan, run.ledger, run.meta, rows, name, None, "",
-                               issued.get("candidate", {}).get("commit"), excludes))
+    says = assigned(written_now(run, record, name, rows, None, "", issued.get("candidate", {}).get("commit"), quoted))
     says = says.replace(f"(criteria {criteria_digest(record)})", f"(criteria {slot})")
     return r"\S+".join(map(re.escape, says.split(slot)))
 
@@ -1478,10 +1492,7 @@ def cmd_brief(args):
             quoted, marks = ("", {}) if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, args.task)
             if marks:
                 brief["snapshot"] = marks
-            text = brief_text(record, run.plan, run.ledger, {**run.meta, "authority": run.may()}, run.rows, args.task,
-                              args.report, save_to, candidate,
-                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
-                              verifying(run, args.task) if row["type"] == "verifier" else None, quoted)
+            text = written_now(run, record, args.task, run.rows, args.report, save_to, candidate, quoted)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
