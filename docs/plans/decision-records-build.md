@@ -1,4 +1,4 @@
-<!-- orchestration-plan: decision-records-build c8d1c10a8cfe9d5c5cb270e1734f881fbfb747c59d62a1331cf87e5c38ebb9e1 -->
+<!-- orchestration-plan: decision-records-build d04bcb0da3d2ac600558469b32e9444b9706d0ea88166f152dc9daca68a04e12 -->
 # Decisions become checked records any agent can look up
 
 orchestrate the work
@@ -531,7 +531,7 @@ orchestrate the work
   - Every other test of the pack passes with its assertions unchanged, or the handoff names each test that changed and why, and none is deleted.
   - `npm run verify` exits 0 on the head commit on Python 3.12 and 3.11 and in a `git clone --depth 1` of the head on 3.12; the handoff holds the three JSON results and the word counts before and after, with no growth.
   - Verify: orchestrating-work's tests through `npm run verify` on Python 3.12 and 3.11 with the session variables unset, and in a depth-1 clone on 3.12.
-- check-unbound-terms (running): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
+- check-unbound-terms (success): Show whether the change lets a lead record a start the recorder did not witness or keep a result that no longer applies, and whether a run with unbound titles really gets back to accepting plan changes.
   - Depends on: unbound-rebind, unbound-settle, unbound-restore-terms
   - For each attempt to bind a title on less than the recorder witnessed (no complete sighting of that handle under the title, no saved brief or a different one, changed seat, model, proof limits or paths, one handle for two titles), the handoff gives the commands and the refusal, or a defect naming the commands where it was accepted.
   - The handoff shows, for a bound title, the start time, the launch count and the worker slots the recorder reports, and says whether each equals what was witnessed; it shows no send was prepared.
