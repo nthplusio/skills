@@ -2756,13 +2756,36 @@ class VersionThreeRun(Workspace):
 DECISIONS = SKILL / "scripts" / "decisions.py"
 
 
-def keep_version_7(argv, ledger):
-    """Before a test's first write, give the repository an empty version 7 ledger. A new ledger is version 8,
-    whatever first saves it, and most tests read and edit the one file of an existing ledger."""
-    if {"submit", "import", "link", "publish"} & {str(arg) for arg in argv} and not Path(ledger).exists():
-        Path(ledger).parent.mkdir(parents=True, exist_ok=True)
-        Path(ledger).write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
-                                            "nextId": 1, "entries": []}))
+def keep_version_7(ledger):
+    """Give the repository the empty version 7 ledger an earlier release left, for a test about one. Without it the
+    first save creates version 8, as it does for a new user."""
+    Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+    Path(ledger).write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                        "nextId": 1, "entries": []}))
+
+
+def ledger_bytes(ledger):
+    """Every byte the ledger holds, by file, so that "nothing was saved" looks at each decision at either version."""
+    return {Path(file).name: Path(file).read_bytes() for file in decisions.ledger_files(ledger)}
+
+
+def as_recorded(ledger, args):
+    """The commands that record what args asks. On a version 8 ledger an answer whose words pick no option is the
+    owner's own: the same words are given as what holds and then shown to the owner, so the ruling is in force, as
+    the answer alone puts it in force on a version 7 ledger."""
+    args = [str(arg) for arg in args]
+    flag = next((flag for flag in ("--ruling", "--ruling-file") if flag in args), None)
+    if args[0] != "answer" or flag is None or "--choice" in args or not decisions.in_records(Path(ledger)):
+        return [args]
+    entry = next((e for e in decisions.load(Path(ledger))["entries"] if e["id"] == args[1]), None)
+    words = args[args.index(flag) + 1]
+    if flag == "--ruling-file":
+        words = Path(words).read_text(encoding="utf-8")
+    if entry is None or not entry["options"] or decisions.words_pick(entry, words) is not None:
+        return [args]
+    return [[*args, "--choice", "other", "--holds", words], ["shown", args[1], "--where", f"sentence-{args[1]}"]]
+
+
 # What the forms below say for an ask, besides its question.
 BECAUSE = "The work ships with the next release."
 WHY, NOW = "The plan names no branch, and the lead found two in use.", "Nothing is merged yet."
@@ -2809,6 +2832,15 @@ def decided(choice, why):
                              "undo": "Reverse it."}))
 
 
+def imported(question, words, *, where, at, option=None):
+    """The arguments that import an ask the owner had already answered: its form, whose first option is the words
+    they answered with, or option when the words name it by letter, so those words pick it."""
+    return ("import", filed({"template": "approval", "question": question, "why": WHY, "now": NOW,
+                             "options": choices((option or words, "Leave it as it is."), BECAUSE),
+                             "blocks": [], "after": []}),
+            "--ruling", words, "--where", where, "--at", at)
+
+
 def revised(run, verb, ident, *flags, **fields):
     """Run edit or replace with the form that holds the decision's card, the named fields changed; a field set to
     None is left out. run runs decisions.py and returns what it printed."""
@@ -2837,11 +2869,13 @@ class Decisions(Workspace):
 
     def decide(self, *args, cwd=None, ledger=True):
         where = ["--ledger", str(self.ledger)] if ledger else []
-        keep_version_7(args, self.ledger)
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *map(str, args), *where],
-                              capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        said = []
+        for command in as_recorded(self.ledger, args):
+            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *command, *where],
+                                  capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout.strip())
+        return said[0]
 
     def ask(self, *tasks, question="Which branch?", blocks=()):
         """An ask that holds each of this run's tasks named, plus each raw block given exactly."""
@@ -2918,6 +2952,7 @@ class Decisions(Workspace):
         self.assertIn("- **Priority:** 1 of 3. 1 task can start once you answer, and 3 more wait behind.", card)
         self.answer("D2", "Yes.")
         self.assertEqual(self.ok("next")["decisions"]["priority"], ["D1", "D3"])
+        self.assertTrue(decisions.in_records(self.ledger))  # version 8
 
     def test_a_run_in_a_repository_without_a_ledger_is_as_before(self):
         self.start(task("a"), task("b"))
@@ -3162,11 +3197,11 @@ class Decisions(Workspace):
         self.assertTrue(queue["planChanged"])
         self.assertEqual(queue["reviewIds"], ["D1", "D2"])
         self.assertIsNone(queue["askNext"])
-        self.assertEqual(json.loads(self.ledger.read_text())["entries"][0]["ruling"]["text"], "Use main")
+        self.assertEqual(decisions.load(self.ledger)["entries"][0]["ruling"]["text"], "Use main")
 
     def test_do_now_says_what_the_run_waits_on_and_to_show_unseen_cards(self):
         self.start(task("a"), task("b"), decisionIds=["D3"])
-        self.ask("a")
+        self.decide(*asked("Which branch?", (*OPTIONS, "Go ahead."), blocks=["demo/a"]))
         self.ask("b", question="Ship the docs?")
         self.decide(*decided("Skip the browser tests.", "No browser."))
         self.ask(blocks=["other/a"], question="Unrelated?")
@@ -3233,6 +3268,7 @@ class Decisions(Workspace):
 
     def test_every_change_to_the_ledger_makes_the_token_stale(self):
         self.start(task("a"), task("b"))
+        keep_version_7(self.ledger)
         changes = (lambda: self.ask("b"), lambda: revised(self.decide, "edit", "D1", question="Which remote?"),
                    lambda: self.decide("shown", "D1", "--where", "reply 2"),
                    lambda: self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "origin"),
@@ -3249,6 +3285,7 @@ class Decisions(Workspace):
 
     def test_every_change_to_the_records_makes_the_token_stale_and_reading_does_not(self):
         self.start(task("a"), task("b"))
+        keep_version_7(self.ledger)  # so that migrate is one of the changes
         self.ask("b")
         self.ask(question="Which remote?")
         self.decide("shown", "D2", "--where", "reply 1")
@@ -3273,7 +3310,6 @@ class Decisions(Workspace):
     def test_a_damaged_or_orphaned_record_holds_every_launch(self):
         self.start(task("a"))
         self.ask(question="Which remote?")
-        self.decide("migrate")
         record = self.ledger.with_suffix("") / "D1.json"
         good, settings = record.read_text(), self.ledger.read_bytes()
         for what, break_it, said in (("damaged", lambda: record.write_text("{"), str(record)),
@@ -3291,6 +3327,7 @@ class Decisions(Workspace):
 
     def test_a_ledger_that_cannot_be_read_holds_every_launch_until_repaired(self):
         self.start(task("a"))
+        keep_version_7(self.ledger)
         self.ask()
         whole = json.loads(self.ledger.read_text())  # as decisions.py writes it, holding D1
         entry = whole["entries"][0]
@@ -3322,6 +3359,7 @@ class Decisions(Workspace):
 
     def test_a_merged_ledger_is_repaired_in_the_file_not_from_its_backup(self):
         self.start(task("a"))
+        keep_version_7(self.ledger)
         self.ask("a")
         self.ask(question="Second?")  # the second save leaves decisions.json.bak, holding D1 alone
         self.assertTrue(Path(str(self.ledger) + ".bak").exists())
@@ -3364,15 +3402,18 @@ class Decisions(Workspace):
         ruling = self.root / "ruling.md"
         ruling.write_text("Keep them.\n\nBut rename `qty` to `quantity`.\n")
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
-                    "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
+        self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling-file", ruling,
+                    "--at", "2026-12-15T09:30:00-06:00", "--choice", "other", "--holds", "Keep the names but one.")
+        self.decide("shown", "D1", "--where", "reply 2")
         self.decide(*decided("Skip the browser tests.", "No browser."))
         self.decide("veto", "D2", "--ruling", "No, run them.", "--at", "2026-12-15T10:00:00-06:00")
         self.ask(question="Which remote?")
         long = "Push to origin, " + "and tell me first, " * 12 + "every time."
         self.decide("shown", "D3", "--where", "reply 2")
-        self.decide("answer", "D3", "--source", "owner", "--where", "owner message",
-                    "--ruling", long, "--at", "2026-12-15T11:00:00-06:00")
+        self.decide("answer", "D3", "--source", "owner", "--where", "owner message", "--ruling", long,
+                    "--at", "2026-12-15T11:00:00-06:00", "--choice", "other",
+                    "--holds", "Push after telling the owner.")
+        self.decide("shown", "D3", "--where", "reply 3")
         text = self.report()
         section = text[text.index("## Decisions"):text.index("## What the recorder cannot know")]
         rulings = [line for line in section.splitlines() if "2026-12-15: " in line]
@@ -3500,8 +3541,6 @@ class LedgerInTheCheckout(Repository):
         """Run each decisions.py command as the lead does, from the repository's root; what they printed."""
         said = ""
         for args in commands:
-            settings = json.loads((self.root / ".nthplusio-skills/config.json").read_text())["sections"]["decisions"]
-            keep_version_7(args, self.root / ".nthplusio-skills" / settings.get("ledger", "decisions.json"))
             done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], capture_output=True, text=True,
                                   env=self.env, cwd=self.root)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -3510,6 +3549,7 @@ class LedgerInTheCheckout(Repository):
 
     def test_an_in_place_receipt_leaves_out_the_ledger_and_its_files(self):
         self.start(task("a"))
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")  # a version 7 ledger keeps a .bak beside it
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
         self.decide(asked("Q?"), asked("R?"), ("render",),

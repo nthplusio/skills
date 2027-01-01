@@ -14,7 +14,7 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, keep_version_7, task
+from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, imported, keep_version_7, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import decisions  # noqa: E402
@@ -309,6 +309,12 @@ class PausedChecks(GoalRuns, Quality):
 
 class StopRules(GoalRuns, Quality):
     git = test_run.Repository.git
+    records = False  # one version 7 file, which an earlier release left; StopRulesInRecords runs the same on version 8
+
+    def setUp(self):
+        super().setUp()
+        if not self.records:
+            keep_version_7(self.root / ".nthplusio-skills/decisions.json")
 
     def failed_review(self, number, revision):
         handle = f"reviewer-{number}"
@@ -656,13 +662,7 @@ class StopRulesInRecords(StopRules):
     """The same closing records and history when each decision is its own file. A commit of the ledger here is a
     commit of its settings and every record."""
 
-    def ask(self, *args, **kwargs):
-        found = super().ask(*args, **kwargs)
-        self.decide("migrate")
-        if decisions.to_confirm(decisions.find(self.ledger(), found, "ledger")):  # answered on version 8, in words
-            self.decide("answer", found, "--holds", "Stop and document the uncertain date.")
-            self.decide("shown", found, "--where", "reply 2")
-        return found
+    records = True
 
     def ledger(self):
         return decisions.load(self.root / ".nthplusio-skills/decisions.json")
@@ -710,10 +710,9 @@ class Delivery(GoalRuns):
         key = "Q2:failure"
 
         def ruling(question, source, words):
-            keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", question,
-                            "--where", source, "--at", "2026-01-01T10:00:00Z", "--ruling", words],
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                            *imported(question, words, where=source, at="2026-01-01T10:00:00Z"),
+                            "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                            env=self.env, check=True, capture_output=True)
 
         def limit(decision):

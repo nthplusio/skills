@@ -9,7 +9,8 @@ import sys
 
 import test_acceptance as goals
 from test_receipts import with_inboxes
-from test_run import DEFECT, PASS, SCRIPT, Workspace, asked, decided, keep_version_7, task
+from test_run import DEFECT, PASS, SCRIPT, Workspace, as_recorded, asked, decided, task
+import decisions  # test_run puts scripts/ on the path
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -128,21 +129,21 @@ class Quality(Workspace):
         return done.stderr
 
     def decide(self, *args):
-        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
-                              text=True, env=self.env)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        for command in as_recorded(self.root / ".nthplusio-skills/decisions.json", args):
+            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *command], cwd=self.root,
+                                  capture_output=True, text=True, env=self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
 
     def ask(self, ruling=None, block=None):
         """An owner ask, answered when ruling is given. Returns its id."""
-        self.decide(*asked("Which way?", ("this way", "that way"), because="It is faster.", why="The lead raised it.",
+        # The words of a ruling are the first option, so that they pick it, unless an option already is those words.
+        options = ("this way", "that way") if ruling in (None, "this way", "that way") else (ruling, "that way")
+        self.decide(*asked("Which way?", options, because="It is faster.", why="The lead raised it.",
                            now="Nothing is built.", blocks=[block] if block else []))
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
-            # A version 8 ledger takes words that pick no option only as the owner's own, to be confirmed.
-            own = ["--choice", "other"] if list((self.root / ".nthplusio-skills/decisions").glob("D*.json")) else []
-            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}", *own)
+            self.decide("answer", ident, "--ruling", ruling, "--source", "owner", "--where", f"reply-{ident}")
         return ident
 
     def decided(self):
@@ -150,7 +151,7 @@ class Quality(Workspace):
         return f"D{self.ledger()['nextId'] - 1}"
 
     def ledger(self):
-        return json.loads((self.root / ".nthplusio-skills" / "decisions.json").read_text())
+        return decisions.load(self.root / ".nthplusio-skills" / "decisions.json")
 
     def brief_file(self, name, *args):
         path = Path(self.briefs.name) / f"{name}.quality.md"

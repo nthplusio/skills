@@ -13,7 +13,8 @@ import sys
 import tempfile
 import unittest
 
-from test_run import asked, decided, keep_version_7
+from test_run import as_recorded, asked, decided
+import decisions  # test_run puts scripts/ on the path
 
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "determination.py"
@@ -80,10 +81,12 @@ class CliTest(unittest.TestCase):
             self.assertIn(needle, done.stderr)
 
     def decisions(self, *args):
-        keep_version_7(args, self.ledger)
-        done = self.run_script(DECISIONS, *args, "--ledger", str(self.ledger))
-        self.assertEqual((done.returncode, done.stderr), (0, ""), args)
-        return done.stdout.strip()
+        said = []
+        for command in as_recorded(self.ledger, args):
+            done = self.run_script(DECISIONS, *command, "--ledger", str(self.ledger))
+            self.assertEqual((done.returncode, done.stderr), (0, ""), args)
+            said.append(done.stdout.strip())
+        return said[0]
 
 
 class EveryCell(CliTest):
@@ -197,7 +200,7 @@ class Ledger(CliTest):
         ask = self.decisions(*two_way("Which date wins?"), *owner["ledgerFlags"])
         choice = self.decisions(*decided("Kept the newer date", "Lead chose."),
                                 *lead["ledgerFlags"])
-        entries = {e["id"]: e for e in json.loads(self.ledger.read_text(encoding="utf-8"))["entries"]}
+        entries = {e["id"]: e for e in decisions.load(self.ledger)["entries"]}
         self.assertEqual((entries[ask]["kind"], entries[ask]["determination"]),
                          ("ask", {"actor": "owner", "level": "balanced", "policyVersion": 1, "row": "minor-several",
                                   "criteria": ["C1", "C2"],

@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from test_quality import Quality
-from test_run import SCRIPT, choices, filed, task
+from test_run import SCRIPT, choices, filed, keep_version_7, task
 
 HEADING = "## Decisions this task rests on"
 PROPOSED = {"id": "retention", "question": "How long do exports stay on disk?", "holds": "Seven days.",
@@ -25,7 +25,8 @@ class Snapshots(Quality):
         self.q_ok("freeze")
         if version == 8:
             self.settle("Which calendar do the reports use?", tags=[])
-            self.decide("migrate")
+        else:
+            keep_version_7(self.root / ".nthplusio-skills/decisions.json")
 
     def newest(self):
         folder = self.root / ".nthplusio-skills/decisions"
@@ -179,7 +180,6 @@ class Proposals(Quality):
         self.start(task("a"))
         self.q_ok("freeze")
         self.decided()
-        self.decide("migrate")
         self.plan(task("a"), decisionIds=["D1"])
         self.ok("sync")
         self.dispatch("a", "--brief", self.brief_file("a"))

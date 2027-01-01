@@ -10,7 +10,8 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT, action, asked, decided, keep_version_7, revised
+from test_run import DECISIONS, SCRIPT, action, as_recorded, asked, decided, keep_version_7, revised
+import decisions  # test_run puts scripts/ on the path
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -360,8 +361,9 @@ class ReadableNoReader(ClaudeSession):
         return super().begin(slug, goal)
 
     def ledger(self, *args):
-        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
-                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        return [subprocess.check_output([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                                        env=self.env, text=True).strip() for command in as_recorded(ledger, args)][0]
 
     def lead_resumes(self, handle):
         subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", handle],
@@ -420,9 +422,10 @@ class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
     host, lead, principal = "Claude Code", SESSION, "local-user"
 
     def ledger(self, *args):
-        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
-                       env=self.env, capture_output=True, check=True)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        for command in as_recorded(ledger, args):
+            subprocess.run([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                           env=self.env, capture_output=True, check=True)
 
     def type(self, words):
         self.before = self.say("Hello")
@@ -436,15 +439,15 @@ class ClaudeCards(ClaudeSession):
     options = ("Use UTC", "Keep local time")
 
     def ledger(self, *args):
-        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
-                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        return [subprocess.check_output([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                                        env=self.env, text=True).strip() for command in as_recorded(ledger, args)][0]
 
     def ask(self, question="Which time zone?", options=options):
         """Record, claim and return the next card, without showing it."""
         self.ledger(*test_intake.ask_card(question, options))
         self.ledger("render")
-        self.key = "D" + str(len(json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]))
+        self.key = "D" + str(len(decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"]))
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.claim = self.ok("claim-card", "--decision", self.key, *self.writer())["receipt"][0]["id"]
         return self.ledger("card", self.key)
@@ -487,7 +490,7 @@ class ClaudeCards(ClaudeSession):
         ref = self.show(line)
         self.assertEqual(self.listed(), [(ref, "card", None)])
         self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
-        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
         self.assertEqual(entry["shown"]["where"], ref)
 
     def test_a_typed_veto_of_a_shown_line_is_recorded(self):
@@ -501,7 +504,7 @@ class ClaudeCards(ClaudeSession):
         self.deliver(self.show(self.ledger("card", "D1")))
         ref = self.say("veto D1")
         self.reply(ref, "veto D1")
-        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
         self.assertEqual((entry["status"], entry["ruling"]["where"]), ("vetoed", ref))
 
     def claim_again(self):
@@ -532,6 +535,7 @@ class ClaudeCards(ClaudeSession):
         self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
 
     def test_a_run_set_up_before_the_reader_was_recorded_keeps_its_claim(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         self.say("Go on")
         self.ask()
         path = self.workspace / "state.json"
@@ -559,7 +563,7 @@ class ClaudeCards(ClaudeSession):
         self.assertNotIn(("ruling-follow-up", "D1"), self.owed())
         self.deliver(self.show(self.ask("Which calendar?", ("Solar", "Lunar"))))
         ref = self.say("D2a")
-        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][1]
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][1]
         self.ledger("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", ref,
                     "--at", self.rows[-1]["timestamp"])
         self.assertNotIn(("ruling-follow-up", "D2"), self.owed())
@@ -578,7 +582,7 @@ class ClaudeCards(ClaudeSession):
         self.assertEqual(self.listed(), [(card, "card", None), (ref, "ruling", "b")])
         self.reply(ref, "D1a", call=self.refused)
         self.reply(ref, "D1b")
-        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
         self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]), ("answered", "D1b", ref))
         self.add(type="system", subtype="compact_boundary", parentUuid=None, logicalParentUuid=ref)
         subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", SESSION],
@@ -594,6 +598,7 @@ class ClaudeCards(ClaudeSession):
         self.ok("reserve", "--task", "dates")
 
     def test_an_earlier_answer_without_a_letter_can_be_confirmed(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         def confirm():
             return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "confirm", self.workspace, "D1"],
                                   env=self.env, capture_output=True, text=True)

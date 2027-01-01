@@ -68,7 +68,6 @@ class Citations(Quality):
 
     def test_a_decision_superseded_in_part_is_noted_and_holds_no_turn(self):
         old, later = self.ask(ruling="this way"), self.ask()
-        self.decide("migrate")  # only a version 8 ledger records a part
         self.start(task("a", acceptance=[f"a does what {old} says"]))
         self.replace_part(later, old)
         self.assertEqual(self.noted(old),
@@ -79,7 +78,6 @@ class Citations(Quality):
         self.start(task("a", acceptance=["a holds"]))
         self.q_ok("freeze")
         basis, later = self.decided(), self.ask()
-        self.decide("migrate")
         self.q_ok("amend", "--decision", basis, "--criterion", "a.1", "--text", "a holds on staging")
         self.replace_part(later, basis)
         self.assertEqual(self.noted(basis),

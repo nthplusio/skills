@@ -8,7 +8,8 @@ import sys
 import test_acceptance as goals
 import test_reviews
 from test_quality import Quality
-from test_run import DECISIONS, asked, keep_version_7, task
+from test_run import DECISIONS, asked, task
+import decisions  # test_run puts scripts/ on the path
 
 QUESTION = "Backfill the existing orders before the release, or ship with new orders only?"
 WORDS = 'Neither. "This quarter" first, the rest can wait.'
@@ -17,7 +18,6 @@ HOLDS = "Backfill this quarter's orders before the release and the rest next wee
 
 class Briefs(Quality):
     def decide(self, *args):
-        keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
                               text=True, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -28,7 +28,6 @@ class Briefs(Quality):
         self.q_ok("freeze")
         self.decide(*asked(QUESTION, ("Backfill first.", "Ship now."), because="It is faster.", why="Finance asked.",
                            now="Nothing is built.", blocks=["demo/a"]))
-        self.decide("migrate")
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--choice", "other", "--words", WORDS, "--holds", HOLDS, "--where", "message 2")
 
@@ -58,6 +57,7 @@ class Briefs(Quality):
         self.assertIn(f"- D1 (blocks it)  {QUESTION}  Holds: {HOLDS} Shown to the owner: reply 3\n", self.after)
         self.assertIn("quotes criteria digest",
                       self.refused("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", earlier))
+        self.assertTrue(decisions.in_records(self.root / ".nthplusio-skills/decisions.json"))  # version 8
 
     def test_a_task_waits_until_the_showing_and_again_after_a_veto(self):
         def assert_held():
@@ -119,7 +119,6 @@ class Replies(goals.GoalRuns):
     def test_next_asks_for_the_sentence_and_the_original_reply_still_authorizes_the_work(self):
         self.begin("one")
         self.decide(*asked("Calendar for one?", blocks=["one/dates"]))
-        self.decide("migrate")
         self.ok("review-decisions", "--impact", "Confirm the calendar", "--area", "R1", "research", "dates")
         card = self.claim("D1")
         self.reconcile(card, self.delivery(card))

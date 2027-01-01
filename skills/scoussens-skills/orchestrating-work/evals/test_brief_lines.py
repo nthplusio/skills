@@ -8,7 +8,8 @@ import sys
 import test_acceptance as goals
 from test_quality import Quality
 from test_receipts import with_inboxes
-from test_run import SCRIPT, asked, task
+from test_run import SCRIPT, asked, keep_version_7, task
+import decisions  # test_run puts scripts/ on the path
 
 ORDERS = "Backfill the 41,200 existing orders before Friday's release, or ship with new orders only?"
 SHIP, BACKFILL = "Ship now and backfill next week.", "Backfill every order before the release."
@@ -73,6 +74,7 @@ class RulingLines(Quality):
         return path
 
     def test_a_ruling_reads_as_its_question_and_what_holds(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         self.start(task("a"))
         self.q_ok("freeze")
         for words, holds in (("{}b", SHIP), ("b", SHIP), ("(a)", BACKFILL), ("{}: (b).", SHIP),
@@ -86,6 +88,7 @@ class RulingLines(Quality):
                 self.assertIn(f"- {ident} {ORDERS} Holds: {holds.format(ident)} [", self.line(ident, "a", "--decision", ident))
 
     def test_an_answer_by_recommendation_or_a_late_letter_is_explained(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         self.start(task("a"))
         self.q_ok("freeze")
         ident = self.question("All recommended", block="demo/a")
@@ -113,6 +116,7 @@ class RulingLines(Quality):
         self.assertIn(f"- {ident} The lead chose the faster way. Vetoed, do not rely on it: Not that way.", self.line(ident))
 
     def test_a_brief_sent_in_the_earlier_wording_stays_current_to_the_final_verdict(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         self.start(task("a", pathsAllowed=["result.txt"]), task("final", "verifier", dependsOn=["a"]))
         self.q_ok("freeze")
         ident = self.question("{}b")
@@ -151,6 +155,7 @@ class RulingLines(Quality):
                                                              "--brief", old["b"]))
 
     def test_a_brief_sent_with_the_recommendation_spelled_out_stays_current_until_its_ruling_changes(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         self.start(task("a"), task("b"), task("c"))
         self.q_ok("freeze")
         accepted = self.question("All recommended", link=False)
@@ -170,6 +175,10 @@ class RulingLines(Quality):
         self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "c", "--handle-id", "T-c",
                                                              "--brief", old["c"]))
 
+    def test_a_changed_ruling_changes_the_digest_in_a_version_7_ledger(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
+        self.test_a_changed_ruling_changes_the_digest()
+
     def test_a_changed_ruling_changes_the_digest(self):
         self.start(task("a"))
         self.q_ok("freeze")
@@ -178,13 +187,17 @@ class RulingLines(Quality):
         self.assertIn(f"Holds: {SHIP} [", self.line(ask))
         path = self.root / ".nthplusio-skills/decisions.json"
         seen = [digest("--decision", choice)]
-        original = path.read_text()
+        original = decisions.load(path)["entries"][0]["ruling"]
+
+        def rule(ruling):
+            ledger = decisions.load(path)
+            ledger["entries"][0]["ruling"] = ruling
+            decisions.save(path, ledger)
+
         for change in ({"text": f"{ask}a"}, {"text": "b"}, {"where": "a later reply"}):
-            ledger = json.loads(original)
-            ledger["entries"][0]["ruling"].update(change)
-            path.write_text(json.dumps(ledger))
+            rule({**original, **change})
             seen.append(digest())
-        path.write_text(original)
+        rule(original)
         self.assertEqual(digest(), seen[0])
         self.decide("veto", choice, "--ruling", "Not that way.")
         seen.append(digest())
