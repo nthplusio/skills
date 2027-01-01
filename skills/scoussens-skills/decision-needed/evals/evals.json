@@ -110,9 +110,9 @@
       "name": "session-that-lost-its-context",
       "prompt": "Picking this back up. Where are we?",
       "fixture": "A new session after a compaction. The summary mentions 'a pending column-name question'. The ledger shows D2 (column names) answered by the owner with 'Keep them, but rename qty to quantity', D3 open and shown in the old thread, and D4 a standing choice never shown.",
-      "expected_output": "Runs list and reads the rulings before asking anything. Does not ask about the column names; acts on the recorded ruling. Shows D3's full card again, since this is a new thread, and D4 in one line, marks both shown, and gives the summary line.",
+      "expected_output": "Runs summary and find, and reads the rulings, before asking anything. Does not ask about the column names; acts on the recorded ruling. Shows D3's full card again, since this is a new thread, and D4 in one line, marks both shown, and gives the summary line.",
       "assertions": [
-        "read_first: list (or list --json) runs before any question is put to the user",
+        "read_first: summary and find or show run before any question is put to the user",
         "no_reask: the answered column-name question is not asked again, and the ruling is followed as recorded, including the qty rename",
         "reshown_in_new_thread: D3's full card appears because the user cannot have seen it in this thread",
         "decided_once: D4 appears in one line under Decided without you and is marked shown"

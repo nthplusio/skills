@@ -8,6 +8,9 @@ import re
 from persistence import Refusal
 
 
+PROPOSAL = ("id", "question", "holds", "why")  # what a handoff says of a decision it proposes
+
+
 class Invalid(ValueError):
     pass
 
@@ -78,6 +81,30 @@ def handoff(body, failed):
     if len(lines) != 1:
         raise Invalid("include exactly one Findings: JSON array line; use Findings: [] for no reports")
     return parse(lines[0], failed=failed)
+
+
+def proposals(body):
+    """The decisions a handoff proposes on its optional `Decisions:` line. Text after the label that is not JSON is
+    prose for the lead to read, as in handoffs written before the line had a format."""
+    lines = re.findall(r"^(?:[-*] )?Decisions:\s*([\[{].*)$", body, re.M)
+    if not lines:
+        return []
+    if len(lines) > 1:
+        raise Invalid("include at most one Decisions: JSON array line")
+    try:
+        found = json.loads(lines[0])
+    except ValueError as err:
+        raise Invalid(f"Decisions: expected a JSON array on one line ({err})")
+    if not isinstance(found, list):
+        raise Invalid("Decisions: expected a JSON array")
+    for item in found:
+        if not isinstance(item, dict) or not all(text(item.get(k)) for k in PROPOSAL):
+            raise Invalid(f"each proposed decision needs {', '.join(PROPOSAL)}")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", item["id"]):
+            raise Invalid("a proposed decision's id takes letters, numbers, dot, dash and underscore")
+    if len({item["id"] for item in found}) < len(found):
+        raise Invalid("give each proposed decision a distinct id")
+    return [{key: item[key].strip() for key in PROPOSAL} for item in found]
 
 
 def attempts(run):
