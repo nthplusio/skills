@@ -1253,6 +1253,39 @@ def lay_out(path, ledger):
     write_atomically(path, encoded(ordered(settings)), keep_previous=False)
 
 
+def other_records(path, ledger):
+    """The records beside a one-file ledger that migrate would not write from it."""
+    records = divided(ledger)[1]
+    return [file for ident, file in record_paths(path).items()
+            if ident not in records or file.read_bytes() != encoded(records[ident])]
+
+
+def unfinished_migration(path):
+    """What a one-file ledger with records beside it needs before anything may save to it; None for any other. A
+    migrate that stopped before its settings replaced the file leaves every record as migrate writes it from the
+    file. A merge that kept the file of a branch that had not migrated leaves records that hold something else."""
+    try:
+        if not record_paths(path) or not path.exists() or in_records(path):
+            return None
+        whole = load(path)
+    except Refusal:
+        return None  # a file that cannot be read has its own repair
+    ledger, name, folder = shlex.quote(str(path)), path.name, record_path(path, "D1").parent
+    if not other_records(path, whole):
+        finish = (f"records are beside {name}, which still holds the ledger. Finish it with decisions.py migrate "
+                  f"--ledger {ledger}")
+    else:
+        copy = shlex.quote(str(folder / "merge-2.json"))
+        finish = (f"the records beside {name} hold what it does not, as after a merge with a branch that had not "
+                  f"migrated. Copy the migrated branch's {name} to {copy}, then run decisions.py migrate "
+                  f"--merge {copy} {ledger} --ledger {ledger}, and delete the copy")
+    if held := [e["id"] for e in whole["entries"] if e["status"] in ACTIVE and claimed(e)]:  # migrate refuses a claim
+        finish = (f"{', '.join(held)} is claimed for sending, so first move the D*.json records out of {folder}, "
+                  "record the delivery with shown --where, or reconcile-card while the claiming run is open, and "
+                  f"put them back. After that: {finish}")
+    return f"a migration stopped part way: {finish}"
+
+
 def save(path, ledger):
     """Check the ledger, write it to a scratch file, keep the previous file as <path>.bak and replace. A version 8
     ledger is written as its records that changed, a new one refused when its file exists. No save moves a ledger to version 8. When the
@@ -1263,6 +1296,8 @@ def save(path, ledger):
         raise Refusal(f"nothing was saved: {found[0]}, which decisions.py would refuse to read back; correct the "
                       "value you passed, or report this as a fault in decisions.py")
     path = Path(path)
+    if why := unfinished_migration(path):
+        raise Refusal(f"nothing was saved: {why}")
     moved = None if isinstance(ledger, Ledger) else earlier_cards(path)
     for ident, card in (moved or {}).items():
         target = notes_path(path, ident)
@@ -3519,10 +3554,9 @@ def cmd_migrate(args):
     if behind:
         why.append(f"these copies cannot read version {RECORDS_VERSION}: {', '.join(map(str, behind))}. Update the "
                    "skills they belong to, here and in every other checkout that uses this ledger, then run migrate")
-    known = {entry["id"] for entry in old["entries"]}
-    stray = [str(file) for ident, file in record_paths(path).items() if ident not in known]
-    if stray:
-        why.append(f"the ledger has no entry for {', '.join(stray)}, which would join it; move each away")
+    if other := other_records(path, old):  # a stop leaves none; writing over these would lose what they hold
+        why.append(f"it would lose or take in what these records hold: {', '.join(map(str, other))}. Move away any "
+                   f"that is neither branch's decision. For the rest, {unfinished_migration(path)}")
     if why:
         raise Refusal("nothing was migrated: " + ". ".join(why))
     settings, records = (json.loads(encoded(part)) for part in divided(old))
@@ -4277,7 +4311,10 @@ def main(argv=None):
         return 0
     try:
         args = build_parser().parse_args(argv)
-        return args.func(args) or 0
+        result = args.func(args) or 0
+        if why := unfinished_migration(ledger_path(args)):  # a command that only read ran all the same
+            print(f"note: {why}", file=sys.stderr)
+        return result
     except Refusal as refusal:
         print("error: " + " ".join(str(refusal).split()), file=sys.stderr)
         return 1

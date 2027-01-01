@@ -51,6 +51,7 @@ class FormsTest(RecordsTest):
     def start(self, version):
         """A ledger that holds one decision in force, D1, at this version."""
         self.fresh(f"version-{version}")
+        base.shutil.rmtree(self.ledger.parent, ignore_errors=True)  # a second start keeps no earlier record
         self.write_ledger(DECISIONS.empty())  # an existing ledger, which only migrate moves
         self.saved(FILLED["direction"])
         if version == 8:
