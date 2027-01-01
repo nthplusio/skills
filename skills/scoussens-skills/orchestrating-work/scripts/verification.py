@@ -5,9 +5,52 @@ references/verification.md explains both."""
 from datetime import datetime
 
 import coordination
+from goal import EVIDENCE
 import quality
 
 BATCH = 5  # unchecked changes that end the wait for a group; a first guess, to be replaced by measured runs
+
+LABELS = dict(zip(EVIDENCE, ("type-check-only", "unit-test-verified", "live-ui-verified")))  # weakest first
+
+
+def level(run, criterion):
+    """The weakest evidence that passes one criterion: what the owner approved for a run criterion, what plan.json
+    states for a task's. Where neither says, something must run it, unless the owner asked only for a build throughout."""
+    if criterion["scope"] == "run":
+        return criterion.get("evidence", "tested")
+    if stated := run.tasks.get(criterion["scope"], {}).get("evidence"):
+        return stated
+    wanted = [level(run, c) for c in quality.active(run.quality, {"run"})] if run.quality else []
+    return "built" if wanted and set(wanted) == {"built"} else "tested"
+
+
+def needs(run, name):
+    """{what a check answers for: the weakest evidence that passes it}. A check of part of the run answers for its
+    tasks; only one that covers all the work, or is assigned a run criterion by its fit, answers for the run's."""
+    task, mine = run.tasks.get(name, {}), covers(run, name)  # sync may have dropped a running check
+    if run.quality and (proves := (task.get("fit") or {}).get("proves")):
+        return {c["id"]: level(run, c) for c in quality.active(run.quality) if c["id"] in proves}
+    out = {n: level(run, {"scope": n}) for n in sorted(mine)
+           if n in run.tasks and not coordination.is_monitor(run.tasks[n])}
+    live = {n for n, row in run.rows.items() if n in run.tasks and row["type"] != "verifier" and row["status"] != "pruned"
+            and not run.superseded(n) and not coordination.is_monitor(run.tasks[n])}
+    if run.quality and not task.get("verifies") and live <= mine:
+        out.update((c["id"], level(run, c)) for c in quality.active(run.quality, {"run"}))
+    return out
+
+
+def short(needed, label):
+    """Of these needs, the ones a verifier's label does not reach, as {label needed: [what needs it]}. No label reaches none."""
+    ranks = list(LABELS.values())
+    out = {}
+    for what, wanted in needed.items():
+        if label is None or ranks.index(LABELS[wanted]) > ranks.index(label):
+            out.setdefault(LABELS[wanted], []).append(what)
+    return out
+
+
+def said(gaps):
+    return "; ".join(f"{', '.join(names)} {'needs' if len(names) == 1 else 'need'} {label}" for label, names in gaps.items())
 
 
 def covers(run, name):

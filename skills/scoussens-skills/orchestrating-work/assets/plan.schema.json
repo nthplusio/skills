@@ -92,6 +92,7 @@
       "properties": {
         "pushBranches": {"type": "boolean", "description": "true when workers may push branches to the remote, false when they may not"},
         "openPullRequest": {"type": "boolean", "description": "true when the lead may open a pull request, false when it may not"},
+        "mergeStack": {"type": "boolean", "description": "true when the lead may merge this run's own checked branches into the integration branch it pushed; false, or absent, when every merge needs the owner's grant"},
         "closeWorkers": {
           "type": "boolean",
           "description": "false when the lead asks the owner before it closes a worker's agent; true, or absent, when it closes each one on its own once nothing more is needed from it"
@@ -135,6 +136,7 @@
         "playbook": {"$ref": "#/$defs/name", "description": "worker or verifier: the following-playbooks method for this kind of work, such as bug-fix, or verification for a check"},
         "group": {"$ref": "#/$defs/name", "description": "work only: names the changes that ship together or touch the same feature, so one check can cover them"},
         "hardToUndo": {"type": "boolean", "description": "work only: true when a mistake here is hard to reverse, such as billing, deletion or a data migration, so its check need not wait for the group"},
+        "evidence": {"enum": ["used", "tested", "built"], "description": "work only: the weakest evidence that passes this task's check: someone used the real result, a test ran it, or it only builds or type-checks. Without it a test must run it"},
         "retryScope": {"$ref": "#/$defs/text", "description": "Current instructions and verification recipe for retries, replacing scopedGoal, brief and verify without changing criteria or boundaries."},
         "pathsAllowed": {"$ref": "#/$defs/strings", "description": "globs the task may change: ** crosses directories, * stays within one"},
         "pathsForbidden": {"$ref": "#/$defs/strings", "description": "globs the task must leave alone"},

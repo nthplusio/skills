@@ -10,7 +10,7 @@
 
 ## Criteria
 
-`freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes.
+`freeze` takes `acceptanceCriteria` as run criteria `R1`, `R2` and so on, and each task's `acceptance` as `<task>.1`, `<task>.2`. Each criterion keeps its source, version and digest. `originalDigest` never changes. A run criterion also keeps the proof the owner approved with it, and the criteria block quotes both. It keeps the [strength of evidence](verification.md#evidence-strong-enough-to-pass) they approved too. An amendment changes the wording and never the proof or its strength. If the owner wants a different proof, retire the criterion and add a new one under their ruling.
 
 Give every new task a non-empty `acceptance` list in `plan.json`, then run `sync` and `freeze`. If any new task lacks checks, `freeze` names it and adds nothing. It never rewrites a frozen criterion. Edits to frozen criteria show up as drift and stop launches until the plan matches the record again.
 
@@ -34,7 +34,9 @@ Redirect stdout as shown to save the brief. `--save-to <path>` tells the worker 
 
 For a task with `request`, cite each current answered ask imported from its original message with `--decision`. If the recorder refuses a citation, [link the ruling](intake.md) to the same source and part before retrying. Omitting the flag cannot remove a required citation.
 
-This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Its last line is `Criteria digest:`.
+This prints the task's whole brief in the order `briefs.md` gives. It includes the goal, the task, its boundaries and the criteria block, followed by inputs, working rules and the handoff format. The block quotes the run criteria, the task's criteria and, for a verifier, its target's criteria verbatim. Then it lists the rulings that apply. These are the amendments behind those criteria, answered asks that held the task, and any decision you name with `--decision`. Each line gives the decision's question and what holds, such as `- D1 Which export format? Holds: Write CSV files. [3fa2c81b90de]`. An answer by letter, or accepting the recommendation, gives the option's text; other answers give the owner's words, or on version 8 your sentence once shown. The code in brackets changes with the ruling. The block's last line is `Criteria digest:`.
+
+Each issued brief records the format of its block. After an upgrade that rewords these lines, the recorder still compares a brief you already sent in its own format, so do not resend it.
 
 Keep the exact brief you send. The worker’s saved inbox identifies which full brief it received, even if you issued several drafts before reservation. Regenerating the brief cannot change the worker’s assignment. If you corrected a draft before sending it, [record the observed difference](lifecycle.md#record-a-start-that-differed-from-the-plan). Never substitute a later draft, even after an owner veto or an edit to the result.
 
@@ -75,7 +77,7 @@ Each criterion's latest check determines its evidence state. [Findings](findings
 - its `--fresh-until` passed;
 - a check it depends on is stale or did not pass.
 
-Missing, stale, failed and inconclusive evidence all count as gaps. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md) or [record the original veto](decisions.md) with `reply-card`, supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
+Missing, stale, failed and inconclusive evidence all count as gaps. `next` names each requirement citing a superseded decision: amend it, or justify it with `keep-citation`. `quality.py status` lists every criterion with its state and reason. If the owner's original message is unavailable, restore access and check again. If the owner changed the answer, [link the new ruling](intake.md) or [record the original veto](decisions.md) with `reply-card`, supersede the earlier decision and verify the affected work again. A new verifier cannot replace the owner's authority. Keep legacy checks within their recorded limits without inventing an original.
 
 For changed results, send the updated inputs to a fresh final verifier attempt, then record its findings. Reviewing decisions, generating a brief or repeating `check` with the old reviewer cannot verify changed bytes.
 

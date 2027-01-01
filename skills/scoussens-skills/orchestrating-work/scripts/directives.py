@@ -14,11 +14,24 @@ def require_active(goal, proof):
         raise Refusal("record the current authenticated instruction before using it as a ruling")
 
 
+def link_unobserved(run, args, entry):
+    """A design ruling in a run with no reader: the ledger's answer or veto, on the lead's word."""
+    if not entry or entry.get("supersededBy") or entry["status"] not in ("answered", "vetoed"):
+        raise Refusal("link a current answered ask or a vetoed choice")
+    if entry["ruling"]["where"] not in (None, args.source_ref):
+        raise Refusal(f"cite the ruling's own --source-ref, {entry['ruling']['where']}")
+    return intake.ledger_proof(run, entry, args.principal, args.conversation, args.part, args.source_ref)
+
+
 def link(run, args):
     amp_cards.reject_replaced(run.ledger, [args.decision])
     entry = quality.entry(run.ledger, args.decision)
+    if intake.takes_leads_word(run) and args.purpose == "design":
+        return keep(run, args.decision, link_unobserved(run, args, entry))
+    if run.meta.get("reader") is False and args.purpose == "design" and (fault := intake.adapter_fault(run)):
+        raise Refusal(f"{fault}, so this run takes nothing on the lead's word")
     if not entry or decisions.in_force(entry) != "ruling":
-        raise Refusal("link a current answered ask; import an unsolicited ruling with its original time and words")
+        raise Refusal("link a current answered ask; record an unsolicited ruling on a direction form with its original time and words")
     ruling = entry["ruling"]
     host = intake.adapter(run)
     if "ampTimeline" in host and entry["shown"] and args.conversation in (None, run.lead["handle"]):
@@ -35,19 +48,30 @@ def link(run, args):
     intake.require(proof, purpose=args.purpose)
     require_active(run.goal, proof)
     intake.remember(run, proof)
-    receipt = {"decision": args.decision, "ruling": quality.fingerprint(run.ledger, args.decision), "observation": proof}
+    return keep(run, args.decision, proof)
+
+
+def keep(run, decision, proof):
+    receipt = {"decision": decision, "ruling": quality.fingerprint(run.ledger, decision), "observation": proof}
     links = run.goal.setdefault("rulings", {})
-    old = links.setdefault(args.decision, receipt)
+    old = links.setdefault(decision, receipt)
+    if old["observation"]["host"] == intake.LEDGER != proof["host"]:
+        old.update(receipt)  # an observed original replaces the lead's word; the hold's mark stays
     if old["ruling"] != receipt["ruling"] or not intake.same(old["observation"], proof):
         raise Refusal("the decision already cites another source; reconcile it before using the ruling")
     return old
+
+
+def unlinked(run, decision, purpose):
+    lacks = "is not linked to this goal" if intake.takes_leads_word(run) else "needs a current original observation"
+    return f"{decision} {lacks}; use link-ruling --purpose {purpose}"
 
 
 def authority(run, decision, purpose, **fields):
     link = getattr(run, "goal", {}).get("rulings", {}).get(decision)
     if not link or link["ruling"] != quality.fingerprint(run.ledger, decision):
         card = f". {amp_cards.REQUIREMENT_FORM}" if purpose == "amend" and intake.lead_host(run) else ""
-        raise Refusal(f"{decision} needs a current original observation; use link-ruling --purpose {purpose}{card}")
+        raise Refusal(unlinked(run, decision, purpose) + card)
     old = link["observation"]
     if purpose == "amend" and "ampStamp" in old["permission"] and old["permission"].get("purpose") != purpose:
         raise Refusal(f"{decision} does not approve a change to a requirement. {amp_cards.REQUIREMENT_FORM}")
@@ -210,6 +234,8 @@ def current_disposition(run, event):
         return saved
     try:
         expected = verification_link(run, event, saved["criterion"], saved.get("amendment"))
+        if saved.get("guard"):
+            guard_criterion(run, saved["guard"])
     except Refusal:
         return {}
     return saved if expected.items() <= saved.items() else {}
@@ -274,6 +300,15 @@ def verification_link(run, event, criterion, amendment):
             "digest": item["digest"], "amendment": amendment}
 
 
+def guard_criterion(run, ident):
+    """The task criterion for the check that would catch a corrected mistake next time. Being frozen, it reaches the
+    worker's brief and needs passing evidence like any other."""
+    if not any(c["id"] == ident and c["scope"] != "run" for c in quality.active(run.quality)):
+        raise Refusal(f"--guard {ident} is not an active task criterion, such as fix-dates.2. Give a task an acceptance "
+                      "check for the new test or lint, then sync and freeze")
+    return ident
+
+
 def resolve(run, args):
     event = next((d for d in obligations(run.goal) if d["id"] == args.request), None)
     if not event or not intake.text(args.reason):
@@ -315,6 +350,14 @@ def resolve(run, args):
         if not affected:
             raise Refusal("link work only in an affected run with frozen checks")
         answer.update(verification_link(run, event, args.criterion, args.amendment))
+        if event["kind"] == "correction":
+            if args.guard:
+                answer["guard"] = guard_criterion(run, args.guard)
+            elif intake.text(args.no_guard):
+                answer["noGuard"] = args.no_guard
+            else:
+                raise Refusal("a correction needs a check that fails if the mistake comes back: pass --guard with the task "
+                              "criterion that adds it, or --no-guard with why no check can catch it")
     resolutions[name] = answer
     return answer
 
@@ -380,6 +423,8 @@ def pending(run, summary):
             step = item["reason"]
         else:
             step = f"Use resolve-directive --request {key} to classify this member and link any required amendment."
+            if event["kind"] == "correction":
+                step += " For affected work add --guard or --no-guard."
         todo.append({"id": key, "revision": event["revision"], "source": event["source"], "step": step,
                      "waiting": kind == "clarify"})
     return todo

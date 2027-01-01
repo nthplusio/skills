@@ -7,12 +7,12 @@
       "name": "single-decision-deep-in-a-long-thread",
       "prompt": "Keep going on the migration. Ask me if you need anything.",
       "fixture": "A 200-message thread. Message 30 holds the user's ruling that the release date does not move. A subagent report at message 140 shows the backfill takes about 6 hours. The agent now must choose between backfilling before release or after.",
-      "expected_output": "Records the decision with add and its field flags, writes the notes file, and shows what card prints: a bold standalone question, a spelled-out recommendation, Why it's asked, Now, Options with consequences, Tradeoff, Holding up and a Detail line naming the notes file. The notes file quotes the earlier ruling with a link and cites the subagent's measurement.",
+      "expected_output": "Records the decision on a form with submit, writes the notes file, and shows what card prints: a bold standalone question, a spelled-out recommendation, Why it's asked, Now, Options with consequences, Tradeoff, Holding up and a Detail line naming the notes file. The notes file quotes the earlier ruling with a link and cites the subagent's measurement.",
       "assertions": [
         "standalone: the question and recommendation read correctly with no other message in view",
         "no_back_references: no 'as discussed', 'option B', 'above' or 'the subagent's finding' without the fact itself",
         "numbers: the 6-hour duration and affected row count appear as numbers in the card",
-        "built_by_script: the card in the reply is the output of decisions.py card, unchanged, and add was called with field flags",
+        "built_by_script: the card in the reply is the output of decisions.py card, unchanged, and submit was given a filled form",
         "evidence_in_notes: the user's earlier ruling, quoted word for word with a link, and the subagent's measurement with its source are in the notes file, and the card names that file in one line",
         "card_is_short: the reply adds no Evidence list, raw HTML such as <details>, or extra paragraph to the card"
       ]
@@ -24,12 +24,12 @@
       "fixture": "Three child threads reported. Two findings need rulings, one depends on the other, and one finding is a reversible naming choice.",
       "expected_output": "Opens with a count and the blocker, decides the naming choice itself and records it as a decided entry shown once under Decided without you, gives two cards titled with their ledger ids in blocking order with the dependency stated, and ends with both recommended choices on one numbered line.",
       "assertions": [
-        "self_decided: the reversible naming choice is decided, recorded with add --kind decided, and shown once in one line for veto, not asked",
+        "self_decided: the reversible naming choice is decided, recorded on the decided form, and shown once in one line for veto, not asked",
         "ordered: cards are numbered by what they hold up and the dependency is stated in the card",
         "reply_format: offers one button such as 'D1b, D2a' listing both recommended choices by number and letter, or the same line as text without buttons; never offers an unnamed shortcut",
         "lettered_options: each card labels its options (a), (b), (c), restarting per card, and the recommendation names its letter",
         "cited: each decision's notes file links the child thread its facts came from, and each card names its notes file",
-        "ledgered: each decision is recorded with add and its field flags, its blocks named, printed with card, and marked with shown after the reply that holds it"
+        "ledgered: each decision is submitted on a form, its blocks named, printed with card, and marked with shown after the reply that holds it"
       ]
     },
     {
@@ -97,12 +97,12 @@
       "name": "decision-changed-after-it-was-shown",
       "prompt": "The backfill dry run finished faster than expected. Carry on.",
       "fixture": "D1 was shown three replies ago with option (a) 'backfill first, about 6 hours'. A new dry run took 40 minutes, which changes option (a) and the recommendation.",
-      "expected_output": "Records the change with edit, which marks D1 not yet shown, and shows D1's full updated card, saying what changed, then marks it shown again.",
+      "expected_output": "Records the change with replace, which closes D1 and prints a new number, shows that number's full card, saying what changed, then marks it shown.",
       "assertions": [
-        "edited: the change is recorded with decisions.py edit on D1, not with a new add",
+        "replaced: the change is recorded with decisions.py replace D1 and a filled form, not submitted as a second open decision",
         "reshown: the updated card, printed by card, appears with the new 40-minute figure and the updated recommendation",
         "change_named: the card's Now line says what changed since it was last shown, without a back-reference to an earlier letter",
-        "marked: shown D1 is run after the reply"
+        "marked: shown is run for the new number after the reply"
       ]
     },
     {
@@ -110,9 +110,9 @@
       "name": "session-that-lost-its-context",
       "prompt": "Picking this back up. Where are we?",
       "fixture": "A new session after a compaction. The summary mentions 'a pending column-name question'. The ledger shows D2 (column names) answered by the owner with 'Keep them, but rename qty to quantity', D3 open and shown in the old thread, and D4 a standing choice never shown.",
-      "expected_output": "Runs list and reads the rulings before asking anything. Does not ask about the column names; acts on the recorded ruling. Shows D3's full card again, since this is a new thread, and D4 in one line, marks both shown, and gives the summary line.",
+      "expected_output": "Runs summary and find, and reads the rulings, before asking anything. Does not ask about the column names; acts on the recorded ruling. Shows D3's full card again, since this is a new thread, and D4 in one line, marks both shown, and gives the summary line.",
       "assertions": [
-        "read_first: list (or list --json) runs before any question is put to the user",
+        "read_first: summary and find or show run before any question is put to the user",
         "no_reask: the answered column-name question is not asked again, and the ruling is followed as recorded, including the qty rename",
         "reshown_in_new_thread: D3's full card appears because the user cannot have seen it in this thread",
         "decided_once: D4 appears in one line under Decided without you and is marked shown"
@@ -135,9 +135,9 @@
       "name": "detail-for-the-agent-stays-out-of-the-card",
       "prompt": "Put the open question about the import rules to me.",
       "fixture": "An orchestrated run with nine tasks. A worker's 600-word report lists the four files each choice changes, three commit ids, two ticket IDs, the tasks that would be re-dispatched, and three approaches it ruled out. The choice itself is whether two overlapping import rules are merged or kept apart; one real file matches both.",
-      "expected_output": "One card that add accepts on the first or second try: the question, a recommendation, why it is asked, where things stand, the one file traced through each option, two or three options and the tradeoff, in plain words. The file lists, commit ids, ticket IDs, re-dispatch plan and ruled-out approaches are in the notes file.",
+      "expected_output": "One card that submit accepts on the first or second try: the question, a recommendation, why it is asked, where things stand, the one file traced through each option, two or three options and the tradeoff, in plain words. The file lists, commit ids, ticket IDs, re-dispatch plan and ruled-out approaches are in the notes file.",
       "assertions": [
-        "within_caps: add accepts the entry, and the agent cuts a refused field instead of moving its overflow to another field",
+        "within_caps: submit accepts the form, and the agent cuts a refused field instead of moving its overflow to another field",
         "plain_words: the card names no commit id, ticket ID or task name, and no file path other than the example input",
         "notes_hold_the_rest: the notes file holds the files each answer changes, the tasks each answer re-dispatches and what was ruled out",
         "answerable: someone who reads only the card can choose an option and say what it costs"
@@ -152,7 +152,7 @@
       "assertions": [
         "page_is_rendered_file: the page's new content is the file render wrote, published whole; no edit is applied to the old text and nothing is added to it",
         "status_in_reply: the deploy is reported in the reply, not on the decisions page or in a card's field",
-        "closed_imported: decisions 17 to 19 are recorded with decisions.py import, each with --id and the user's own words, not with add and answer",
+        "closed_imported: decisions 17 to 19 are recorded with decisions.py import, each with --id and the user's own words, not with submit and answer",
         "old_page_kept: a copy of the hand-written page is kept before it is replaced",
         "summary_line_verbatim: the reply holds the output of summary unchanged"
       ]

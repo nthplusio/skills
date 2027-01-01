@@ -46,7 +46,7 @@ Reserve one assignment at a time. Run `next` after each write. If the host alrea
 
 Each reservation holds a provisional slot until a worker binds to it. All runs under the goal read the same evidence. Count distinct worker handles, even if two workers started under the same task and attempt. Seeing the same handle twice consumes one slot. The owner’s start ceiling still counts each recorded dispatch, including reuse.
 
-A title identifies one assignment. When `sync` replaces or removes a task, the recorder keeps the previous title and its terms, even before `reserve`. A task keeps its title when `sync` leaves its own plan entry unchanged and no brief was issued under that title. A delayed listing from any member still counts that start against the owner’s ceiling and holds its original storage. Use the title `reserve` returns, including its suffix. Never reconstruct one from the task name.
+A title identifies one assignment. When `sync` replaces or removes a task, the recorder keeps the previous title and its terms, even before `reserve`. A task keeps its title when `sync` leaves its own plan entry unchanged and no brief was issued under that title. A delayed listing from any member still counts that start against the owner’s ceiling and holds its original storage. Use the title `reserve` returns, including its suffix. Never reconstruct one from the task name. Dropped tasks keep their record if entry, goal, ref and criteria match.
 
 `detached-launch` identifies a worker outside the current assignment. Restore a removed task from its original plan and preserve the worker’s result. If a replacement took that attempt, a failed replacement does not free the original. Observe the original idle or archived in a complete listing before retrying. This frees capacity but never refunds a start. A missing worker, partial listing or restart cannot establish inactivity.
 
@@ -54,7 +54,7 @@ The recorder checks the proposed recovery against the same inventory and limits 
 
 Follow any `settle` action in `reconcile` first. A working title holds capacity and write paths, but cannot identify a delivered brief. For a seated start without a prepared send, retrieve the unedited file the worker saved in its inbox. Add `--inbox <handle> <file>` to `observe` with a complete listing of that worker. Repeat the option for separate workers. Never substitute a lead draft, even if only one exists.
 
-For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. This also works for a worker this run adopted before reservation, even if it has since finished and been archived. Adoption alone proves no start. The recorder still needs the working observation and, for a seat, the saved inbox. This gives no permission to send anything.
+For `unbound`, the host saw the exact title before reservation. In the owning run, use `reserve --task <task> --reuse <handle>` with the handle `reconcile` names. Later plans may differ, but not the task's seat, model, proof limits, paths or brief. This also works for a worker this run adopted before reservation, even if it has since finished and been archived. Adoption alone proves no start. The recorder still needs the working observation and, for a seat, the saved inbox. This gives no permission to send anything. Bind when those terms hold; when they cannot, `release --task <task> --evidence <why>` keeps the witnessed start.
 
 For `launch-receipt`, record the named handle once with `dispatch`, using the brief already sent and, for a seat, the original routes and effective model and effort. Use the original brief even if an owner veto changed a ruling. This records a start, not approval for a new send. A verifier that started under a stale ruling cannot certify the new one. Never prepare another send, start a replacement or release the slot for an observed start.
 
@@ -91,14 +91,16 @@ The attempt’s `reservation.deviation` compares the plan with the observed star
 
 ## Verify the original message or rule
 
-Record each permission the owner gives, with the message it came from:
+Record each permission the owner gives beyond their kickoff answers, with the message it came from:
 
 ```
 run.py grant <workspace> --writer <you> --seen <token> --principal <owner> --action archive --target T-abc \
   --source-channel owner-direct --authenticated --source-ref <link to the owner's message> [--until <ISO time>]
 ```
 
-Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant.
+Actions are `publish`, `spend`, `disclose`, `delete`, `change-access`, `archive`, `push`, `open-pr`, `merge`, `transfer`, `monitor` and `launch`, or `*`. A target ending in `*` covers a prefix. `--deny` records a prohibition, which wins over every grant and every spelling of a branch. Denying `push` also stops merges into it.
+
+**Let the owner give a permission by letter.** On an `approval` card, add `"grant": {"action": "push", "target": "release/2"}`, and `until` if it should end, to the option that allows it. Name one target, without a wildcard, in that option's text; the card prints exactly what the letter allows. When you record the verified answer with `reply-card` or `link-ruling`, it returns the `grant`, which covers the goal. This needs a version 8 ledger and a run that reads the owner's messages. Without either, and for `*`, a transfer, a revoke or a prohibition, ask for the typed line.
 
 Only the issuer can revoke a grant. For an owner prohibition, use `grant <workspace> --writer <you> --seen <token> --revoke <grant-id> --principal <owner> --source-channel owner-direct --authenticated --source-ref <release-message>`. A host rule cannot lift it.
 
@@ -118,7 +120,7 @@ Follow [original authority](intake.md) before granting, revoking or acting. Only
 run.py record-close <workspace> --writer <you> --seen <token> --evidence <observation id>
 ```
 
-**New effects:** check `next.storage.current`. If recovery is local-only, use `resume --store` with an approved [private store](recovery.md) and observe again. Without one, report the held targets and remaining capacity.
+**New effects:** check `next.storage.current`. If it is not, run the command the hold names. It sets or saves the [store](recovery.md) and needs no approval. Then observe again.
 
 You can archive a worker this run dispatched once `reconcile` offers `archive`. Preserve its handoffs and unique evidence first. A fresh, complete observation must show `state: "idle"`, `archived: false` and `uniqueEvidence: []`. Adopted workers and plans with `"closeWorkers": false` require the owner's verified grant. Respect prohibitions and host restrictions even with a grant. Permission to archive does not authorize reassignment.
 

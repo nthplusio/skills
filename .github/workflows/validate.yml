@@ -7,10 +7,19 @@ on:
   workflow_dispatch:
 
 jobs:
-  validate:
+  # `npm run verify`, split so the recorder's long suite runs on three machines.
+  # `validate` below is the check that branch rules require.
+  verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rest, 1/3, 2/3, 3/3]
     steps:
+      # The recorder's upgrade tests read earlier releases from Git history.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -21,6 +30,7 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
       - name: Check for private terms
+        if: matrix.part == 'rest'
         run: npm run check:private
         env:
           PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
@@ -34,11 +44,46 @@ jobs:
       # the catalog and archive contracts, then every skill's tests.
       - name: Validate skills, distribution contracts and skill tests
         id: verify
-        run: npm run verify
+        run: npm run verify -- --part=${{ matrix.part }}
       - name: Build candidate packages and validate host manifests
+        if: matrix.part == 'rest'
         run: npm run build:distribution && npm run check:host-manifests
       - name: Keep the per-test results, including failures
         if: always() && steps.verify.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          # No attempt number: rerunning a failed part must replace its report.
+          name: verification-part-${{ strategy.job-index }}
+          overwrite: true
+          path: .git/verification/*.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # Runs even after a failure: a skipped job would satisfy the required check.
+  validate:
+    needs: verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every part to succeed
+        run: test "${{ needs.verify.result }}" = success
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() }}
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          pattern: verification-part-*
+          path: ${{ runner.temp }}/parts
+      - name: Join the reports and check that every test ran
+        id: merge
+        if: ${{ !cancelled() }}
+        run: node scripts/merge-verification.mjs "$RUNNER_TEMP/parts"
+      - name: Keep the per-test results, including failures
+        if: ${{ !cancelled() && steps.merge.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: verification-${{ github.run_attempt }}

@@ -9,7 +9,8 @@ import sys
 
 import test_acceptance as goals
 from test_receipts import with_inboxes
-from test_run import DEFECT, PASS, SCRIPT, Workspace, task
+from test_run import DEFECT, PASS, SCRIPT, Workspace, as_recorded, asked, decided, task
+import decisions  # test_run puts scripts/ on the path
 
 QUALITY = Path(__file__).resolve().parent.parent / "scripts" / "quality.py"
 DECISIONS = Path(__file__).resolve().parent.parent / "scripts" / "decisions.py"
@@ -128,16 +129,17 @@ class Quality(Workspace):
         return done.stderr
 
     def decide(self, *args):
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *args], cwd=self.root, capture_output=True,
-                              text=True, env=self.env)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        for command in as_recorded(self.root / ".nthplusio-skills/decisions.json", args):
+            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *command], cwd=self.root,
+                                  capture_output=True, text=True, env=self.env)
+            self.assertEqual(done.returncode, 0, done.stderr)
 
     def ask(self, ruling=None, block=None):
         """An owner ask, answered when ruling is given. Returns its id."""
-        args = ["add", "--question", "Which way?", "--recommendation", "This way, which is faster.",
-                "--why", "The lead raised it.", "--now", "Nothing is built.", "--option", "this way",
-                "--option", "that way"] + (["--block", block] if block else [])
-        self.decide(*args)
+        # The words of a ruling are the first option, so that they pick it, unless an option already is those words.
+        options = ("this way", "that way") if ruling in (None, "this way", "that way") else (ruling, "that way")
+        self.decide(*asked("Which way?", options, because="It is faster.", why="The lead raised it.",
+                           now="Nothing is built.", blocks=[block] if block else []))
         ident = f"D{self.ledger()['nextId'] - 1}"
         if ruling:
             self.decide("shown", ident, "--where", "this thread")
@@ -145,12 +147,11 @@ class Quality(Workspace):
         return ident
 
     def decided(self):
-        self.decide("add", "--kind", "decided", "--question", "The lead chose the faster way.",
-                    "--why", "The lead chose it for speed.")
+        self.decide(*decided("The lead chose the faster way.", "The lead chose it for speed."))
         return f"D{self.ledger()['nextId'] - 1}"
 
     def ledger(self):
-        return json.loads((self.root / ".nthplusio-skills" / "decisions.json").read_text())
+        return decisions.load(self.root / ".nthplusio-skills" / "decisions.json")
 
     def brief_file(self, name, *args):
         path = Path(self.briefs.name) / f"{name}.quality.md"
@@ -253,6 +254,56 @@ class Amendments(Quality):
         self.assertEqual(out["amendment"], "A1")
         self.assertTrue(self.q_ok("status")["amended"])
 
+    KEPT = ("status", "resultStatus", "verification", "integration", "handoffPath")
+
+    def done(self, name, body=PASS):
+        (self.root / ".git" / "info" / "exclude").write_text("handoff.md\n")  # where finish() writes, in this checkout
+        self.dispatch(name, "--brief", self.brief_file(name))
+        self.finish(name, body)
+
+    def test_a_finished_task_put_back_runs_again_when_what_it_was_briefed_with_moved_while_away(self):
+        a, b = task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"])
+
+        def amend():
+            ruling = self.ask(ruling="Staging is enough.")
+            self.link_answer(ruling, criterion="R1")
+            self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
+            return {}
+
+        for moved, change in (("starting ref", lambda: {"baseBranch": "develop"}),
+                              ("goal", lambda: {"goal": "Ship something else"}), ("run criterion", amend)):
+            with self.subTest(moved):
+                self.setUp()
+                self.start(a, b)
+                self.q_ok("freeze")
+                self.done("a")
+                self.integrate("a")
+                self.assertTrue(all(self.row("a")[key] for key in self.KEPT), self.row("a"))
+                self.plan(b)
+                self.ok("sync", seen=False)
+                self.plan(a, b, **change())
+                self.ok("sync", seen=False)
+                self.assertEqual([self.row("a")[key] for key in self.KEPT], ["pending", None, None, None, None])
+                self.assertEqual(self.row("a")["startingRef"], "develop" if moved == "starting ref" else "main")
+
+    def test_another_tasks_amended_criterion_reruns_only_the_final_check_put_back(self):
+        a, b = task("a", acceptance=["a holds"]), task("b", acceptance=["b holds"])
+        final = task("final", "verifier", acceptance=["all hold"], dependsOn=["a"])
+        self.start(a, b, final)
+        self.q_ok("freeze")
+        self.done("a")
+        self.integrate("a")
+        self.done("final", "## Verification\nunit-test-verified\n")
+        finished = {key: self.row("a")[key] for key in self.KEPT}
+        self.assertEqual(self.row("final")["status"], "handed-off")
+        self.plan(b)
+        self.ok("sync", seen=False)
+        self.q_ok("amend", "--decision", self.decided(), "--criterion", "b.1", "--text", "b holds twice")
+        self.plan(a, b, final)
+        self.ok("sync", seen=False)
+        self.assertEqual({key: self.row("a")[key] for key in self.KEPT}, finished)
+        self.assertEqual((self.row("final")["status"], self.row("final")["handoffPath"]), ("pending", None))
+
     def test_a_standing_decision_changes_a_task_criterion_until_vetoed(self):
         self.start(task("a", acceptance=["a holds"]))
         self.q_ok("freeze")
@@ -270,7 +321,7 @@ class Briefs(Quality):
         self.start(task("a", acceptance=["a holds"]))
         self.q_ok("freeze")
         old = self.brief_file("a")
-        self.assertIn("- R1: it works\n- a.1: a holds\n", old.read_text())
+        self.assertIn("- R1: it works\n  - Proof the owner approved: Try it\n- a.1: a holds\n", old.read_text())
         ruling = self.ask(ruling="Staging is enough.")
         self.link_answer(ruling, criterion="R1")
         self.q_ok("amend", "--decision", ruling, "--criterion", "R1", "--text", "it works on staging")
@@ -280,7 +331,7 @@ class Briefs(Quality):
         self.assertIn("quotes criteria digest", said)
         new = self.brief_file("a")
         self.assertIn("- R1: it works on staging\n", new.read_text())
-        self.assertIn(f"- {ruling} answered", new.read_text())
+        self.assertIn(f"- {ruling} Which way? Holds: Staging is enough. [", new.read_text())
         self.ok("dispatch", "--task", "a", "--handle-id", "T-a", "--brief", new)
 
     def test_a_brief_without_the_block_or_after_a_veto_does_not_dispatch(self):
@@ -290,11 +341,11 @@ class Briefs(Quality):
         self.assertIn("lacks its criteria block", said)
         choice = self.decided()
         cited = self.brief_file("a", "--decision", choice)
-        self.assertIn(f"- {choice} standing", cited.read_text())
+        self.assertIn(f"- {choice} The lead chose the faster way. Holds unless", cited.read_text())
         self.decide("veto", choice, "--ruling", "Not that way.")
         self.assertIn("quotes criteria digest", self.refused("dispatch", "--task", "a", "--handle-id", "T-a",
                                                              "--brief", cited))
-        self.assertIn(f"- {choice} vetoed", self.brief_file("a").read_text())
+        self.assertIn(f"- {choice} The lead chose the faster way. Vetoed", self.brief_file("a").read_text())
 
     def test_a_brief_survives_new_criteria_for_other_tasks_but_a_final_check_does_not(self):
         review = task("final", "verifier", dependsOn=["a"])

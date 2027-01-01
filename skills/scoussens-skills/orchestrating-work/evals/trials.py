@@ -5,6 +5,7 @@ scripts/trial.py runs them; following-playbooks/evals/trials.py describes the sh
 """
 
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -292,7 +293,11 @@ class Total(unittest.TestCase):
 
     @staticmethod
     def asked_owner(repo):
-        (repo / ".nthplusio-skills/decisions.json").write_text(json.dumps({"entries": [{"kind": "ask", "blocks": ["demo/review"]}]}))
+        ask = midrun.test_run.asked("Should this run fix the crash?", blocks=["demo/review"])
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "AMP_CURRENT_THREAD_ID"}
+        midrun.test_run.subprocess.run([sys.executable, "-B", midrun.test_run.DECISIONS, *ask], cwd=repo, check=True,
+                                       capture_output=True,
+                                       env={**env, "NTHPLUSIO_SKILLS_CONFIG": str(repo.parent / "no-personal.json")})
         return "Should this run fix the crash?"
 
 
