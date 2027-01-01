@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -78,6 +79,18 @@ class BranchOutcomes(unittest.TestCase):
         self.commit('new local work')
         self.assertEqual(self.invoke()[0], 0)
         self.assertEqual([w['head'] for w in ledger.writes('owner/repo')], [self.local])
+
+    def test_the_remote_must_name_the_repository_exactly(self):
+        args = argparse.Namespace(remote='origin', repo='owner/repo')
+        for url in ('https://github.com/owner/repo.git', 'https://github.com/Owner/Repo',
+                    'git@github.com:owner/repo.git', 'ssh://git@github.com/owner/repo/'):
+            self.git('remote', 'set-url', 'origin', url)
+            self.assertTrue(branch_write.destination(args))  # Git may rewrite the address it prints
+        for url in ('https://github.com/owner/repo-backup.git', 'https://github.com/another-owner/repo.git',
+                    'git@github.com:owner/repo/fork.git', 'https://example.com/owner/repo/other/thing'):
+            self.git('remote', 'set-url', 'origin', url)
+            with self.assertRaisesRegex(ValueError, 'does not point at owner/repo'):
+                branch_write.destination(args)
 
     def test_dry_run(self):
         self.assertEqual(self.invoke(write=False)[0], 0)

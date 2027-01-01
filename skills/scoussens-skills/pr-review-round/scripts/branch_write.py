@@ -83,7 +83,9 @@ def effect(args, *options):
 
 def destination(args):
     url = git("remote", "get-url", "--push", "--all", args.remote)
-    if "\n" in url or args.repo.lower() not in url.lower():
+    # The last two parts of the address name the repository; owner/repo-backup is another one.
+    named = "/".join(re.split(r"[/:]", re.sub(r"(?:\.git)?/*$", "", url))[-2:])
+    if "\n" in url or named.lower() != args.repo.lower():
         raise ValueError(f"remote {args.remote} does not point at {args.repo}")
     return url
 
