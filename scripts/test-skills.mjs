@@ -16,10 +16,13 @@ import { discoverPluginSkillDirs, discoverSkillDirs } from './lib/discover-skill
 const ROOT = process.cwd()
 const recorder = join(ROOT, 'skills/scoussens-skills/orchestrating-work/evals')
 
-export async function runSkills(tests, serial) {
+// `part` is one CI job's share: "rest" for every suite but the recorder's, or
+// "2/3" for the second of three shards of the recorder's suite.
+export async function runSkills(tests, serial, part) {
   const suites = [...discoverSkillDirs(ROOT), ...discoverPluginSkillDirs(ROOT)]
     .map((dir) => join(dir, 'evals'))
     .filter((dir) => existsSync(dir) && readdirSync(dir).some((f) => /^test_.*\.py$/.test(f)))
+    .filter((dir) => !part || (dir === recorder) === (part !== 'rest'))
   if (!suites.length) throw new Error('No skill test suites found')
 
   const failed = []
@@ -31,7 +34,8 @@ export async function runSkills(tests, serial) {
         const rel = relative(ROOT, dir)
         console.log(`\n▶ ${rel}`)
         const output = join(temp, `${suites.indexOf(dir)}.json`)
-        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, serial ? '--serial' : workers], { stdio: 'inherit' })
+        const child = spawn('python3', ['-B', 'scripts/run-suite.py', dir, output, serial ? '--serial' : workers,
+          ...(part && part !== 'rest' ? [part] : [])], { stdio: 'inherit' })
         const [code, signal] = await once(child, 'close')
         if (code !== 0 || !existsSync(output)) {
           console.error(`✗ ${rel}: ${signal ?? `exit ${code}`}`)

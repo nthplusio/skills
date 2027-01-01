@@ -9,7 +9,9 @@ import sys
 import test_acceptance as goals
 import test_continuation as checkpoint
 import test_preflight as preflight
-from test_run import FIELDS, SCRIPT, ago, review_flags, task
+import decisions  # test_preflight puts scripts/ on the path
+from test_run import (SCRIPT, ago, asked, choices, decided, imported, keep_version_7, ledger_bytes, review_flags,
+                      revised, task)
 
 
 class Cards(goals.GoalRuns):
@@ -71,7 +73,7 @@ class Cards(goals.GoalRuns):
     def test_claim_survives_restore_and_only_inspected_absence_permits_transfer(self):
         mandate = {"role": "planner", "scope": "calendar", "seat": "judgment", "contribution": "research",
                    "discussion": "calendar options", "independence": "do not approve own work", "end": "date agreed"}
-        self.decide("add", "--question", "Which calendar?", *FIELDS)
+        self.decide(*asked("Which calendar?", ("Use the solar calendar", "Use the lunar calendar")))
         goal = self.start(self.research, self.review, mandates=[mandate], decisionIds=["D1"])["goal"]
         self.enter()
         self.write("assign-role", "--role", "planner", "--handle-id", "specialist", "--next-action", "Check dates")
@@ -83,7 +85,7 @@ class Cards(goals.GoalRuns):
         self.host_file.write_text(json.dumps(host))
         claim = self.claim("D1", "--role", "planner")
         self.assertEqual(claim["destination"], "specialist")
-        self.assertIn("no receipt", json.loads(self.ledger.read_bytes())["entries"][0]["shown"]["where"])
+        self.assertIn("no receipt", decisions.load(self.ledger)["entries"][0]["shown"]["where"])
         self.assertFalse(self.ok("next")["decisionQueue"]["presentedAt"])
         shutil.rmtree(self.workspace.parent)
         subprocess.run([sys.executable, "-B", SCRIPT, "restore", "--handle", "lead"], env=self.env,
@@ -103,12 +105,12 @@ class Cards(goals.GoalRuns):
         self.reconcile(lead, self.delivery(lead, to="specialist"), reject=True)
         receipt = self.delivery(lead)
         self.reconcile(lead, receipt)
-        shown = self.ledger.read_bytes()
+        shown = ledger_bytes(self.ledger)
         self.assertTrue(self.reconcile(lead, receipt)["unchanged"])
-        self.assertEqual(self.ledger.read_bytes(), shown)
+        self.assertEqual(ledger_bytes(self.ledger), shown)
         self.write("claim-card", "--decision", "D1", "--role", "planner", reject=True)
         self.reply(lead, "choice", "Use the solar calendar", conversation="specialist")
-        self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Use the solar calendar")
+        self.assertEqual(decisions.load(self.ledger)["entries"][0]["ruling"]["text"], "Use the solar calendar")
 
     def test_a_reworded_criterion_lists_finished_work_once_and_stays_unproven_until_checked(self):
         def plan(criterion):
@@ -126,7 +128,7 @@ class Cards(goals.GoalRuns):
         self.attempt("notes")
         self.attempt("review")
         self.check("--result-file", finding)
-        self.decide("add", "--question", "Reword R1?", *FIELDS, "--block", "one/notes")
+        self.decide(*asked("Reword R1?", blocks=["one/notes"]))
         self.ok("review-decisions", "--impact", "Compared the dates", "--area", "R1", "settled", "The sources fix the date")
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Reword it")
@@ -156,7 +158,7 @@ class Cards(goals.GoalRuns):
         for name in names[1:]:
             self.begin(name, goal)
         for name in names:
-            self.decide("add", "--question", f"Calendar for {name}?", *FIELDS, "--block", f"{name}/dates")
+            self.decide(*asked(f"Calendar for {name}?", ("Use UTC", "Use local time"), blocks=[f"{name}/dates"]))
         for name in reversed(names):
             self.use(name)
             self.ok("review-decisions", "--impact", "Confirm dates in order", "--area", "R1", "research", "dates")
@@ -276,13 +278,14 @@ class Cards(goals.GoalRuns):
         self.assertEqual(self.claim("D2")["decision"], "D2")
 
     def test_old_receipt_does_not_show_revised_options_or_authorize_a_late_reply(self):
-        self.decide("add", "--question", "What is the date?", *FIELDS)
+        self.decide(*asked("What is the date?"))
         self.start(self.research, self.review, decisionIds=["D1"])
         self.ok("review-decisions", "--impact", "Question needs the owner", "--area", "R1", "research", "dates")
         old = self.claim("D1")
-        self.decide("replace", "D1", "--option", "Publish today", "--option", "Publish next month")
+        revised(self.decide, "replace", "D1",
+                options=choices(("Publish today", "Publish next month"), "Readers are waiting."))
         self.reconcile(old, self.delivery(old))
-        self.assertIsNone(json.loads(self.ledger.read_bytes())["entries"][1]["shown"])
+        self.assertIsNone(decisions.load(self.ledger)["entries"][1]["shown"])
         self.ok("review-decisions", "--impact", "Publish dates now differ")
         current = self.claim("D2")
         self.assertNotEqual(old["card"], current["card"])
@@ -305,11 +308,21 @@ class Cards(goals.GoalRuns):
         self.sibling_cards(("one",))
         card = self.claim("D1")
         self.reconcile(card, self.delivery(card))
-        before = self.ledger.read_bytes()
-        self.assertIn("one button", self.reply(card, "choice", "All recommended", reject=True))
+        before = ledger_bytes(self.ledger)
+        self.assertIn("one ready-made reply", self.reply(card, "choice", "All recommended", reject=True))
         self.assertFalse(self.ok("next")["decisionQueue"]["pendingReplies"])
-        self.assertEqual(before, self.ledger.read_bytes())
+        self.assertEqual(before, ledger_bytes(self.ledger))
         self.reply(card, "named", "D1a")
+
+    def test_a_reply_that_picks_no_option_is_recorded_and_waits_to_be_confirmed(self):
+        self.sibling_cards(("one",))
+        card = self.claim("D1")
+        self.reconcile(card, self.delivery(card))
+        words = "Keep whatever the reports already use."
+        self.reply(card, "choice", words)
+        record = json.loads(self.ledger.with_suffix("").joinpath("D1.json").read_text())
+        self.assertEqual((record["ruling"]["words"], record["ruling"].get("choice"), record["reading"]["shown"]),
+                         (words, None, None))
 
     def test_edited_blocking_answer_reopens_run_evidence_without_an_explicit_decision(self):
         card = self.answer_dates()
@@ -358,8 +371,7 @@ class Cards(goals.GoalRuns):
 
     def test_omitting_a_disputed_citation_cannot_restore_delivery(self):
         self.begin("one")
-        self.decide("import", "--kind", "ask", "--question", "Which time zone?", "--where", "choice",
-                    "--ruling", "Use UTC", "--at", ago(60))
+        self.decide(*imported("Which time zone?", "Use UTC", where="choice", at=ago(60)))
         self.link_answer("D1", purpose="design")
         self.decide("consequence", "D1", "--kind", "none", "--what", "Both sources already use UTC")
         result = self.root / "one-dates-handoff.md"
@@ -390,8 +402,8 @@ class Cards(goals.GoalRuns):
         self.use("one")
         self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
                   acceptanceCriteria=["Do not invent a date"], decisionIds=["D2"])
-        self.decide("add", "--question", "Which time zone?", *FIELDS, "--block", "one/dates")
-        self.decide("add", "--kind", "decided", "--question", "Use UTC.", "--why", "Dates agree.")
+        self.decide(*asked("Which time zone?", ("Use UTC", "Use local time"), blocks=["one/dates"]))
+        self.decide(*decided("Use UTC.", "Dates agree."))
         self.ok("init")
         for key, source, text, kind in (("D1", "choice", "Use UTC", "ruling"),
                                         ("D2", "objection", "Use local time", "veto")):
@@ -426,8 +438,7 @@ class Cards(goals.GoalRuns):
         self.ok("init")
         self.enter()
         self.observe()
-        self.decide("import", "--kind", "ask", "--question", "Which zone?", "--where", "choice",
-                    "--ruling", "Use UTC", "--at", ago(60))
+        self.decide(*imported("Which zone?", "Use UTC", where="choice", at=ago(60)))
         self.link_answer("D1", purpose="design")
         self.decide("consequence", "D1", "--kind", "none", "--what", "Both sources agree")
         result = self.attempt("dates")
@@ -442,8 +453,7 @@ class Cards(goals.GoalRuns):
         self.assertTrue(self.wide()["accepted"])
         self.original("choice", "ruling", "Use local time", revision="v2", purpose="design")
         self.assertEqual(list(self.ok("next")["quality"]["gaps"]), ["R1"])
-        self.decide("import", "--kind", "ask", "--question", "Which zone?", "--where", "changed",
-                    "--ruling", "Use local time", "--at", ago(1))
+        self.decide(*imported("Which zone?", "Use local time", where="changed", at=ago(1)))
         self.decide("consequence", "D2", "--kind", "none", "--what", "Both sources agree")
         self.decide("supersede", "D1", "--by", "D2")
         self.link_answer("D2", purpose="design")
@@ -472,7 +482,8 @@ class Cards(goals.GoalRuns):
         self.deliver(self.ok)
 
     def test_manual_ledger_writes_cannot_bypass_an_unreconciled_claim(self):
-        self.decide("add", "--question", "What is the date?", *FIELDS)
+        keep_version_7(self.ledger)  # an older decisions.py wrote it
+        self.decide(*asked("What is the date?"))
         self.start(self.research, self.review, decisionIds=["D1"])
         self.ok("review-decisions", "--impact", "Confirm the deadline", "--area", "R1", "research", "dates")
         claim = self.claim("D1")
@@ -493,7 +504,7 @@ class Reviews(checkpoint.Checkpoint):
     def test_interrupted_shown_and_answer_reconcile_by_source_without_another_ledger_write(self):
         self.env.pop("ORCHESTRATE_STORE", None)
         self.start(task("report"))
-        self.ask("report")
+        self.decide(*asked("Which branch?", ("Use main", "Use a release branch"), blocks=["demo/report"]))
         self.ok("review-decisions", "--impact", "Confirm the publication branch")
         claim = self.ok("claim-card", "--decision", "D1", "--writer", "lead",
                         "--seen", self.ok("next")["token"])["receipt"][0]
@@ -505,12 +516,12 @@ class Reviews(checkpoint.Checkpoint):
             result = self.run_cli(command, *args, "--writer", "lead", "--seen", token)
             self.env.pop("ORCHESTRATE_CRASH_AT")
             self.assertEqual(result.returncode, 75, result.stderr)
-            ledger = self.ledger.read_bytes()
-            self.assertIsNotNone(json.loads(ledger)["entries"][0][field])
+            ledger = ledger_bytes(self.ledger)
+            self.assertIsNotNone(decisions.load(self.ledger)["entries"][0][field])
             self.assertTrue(any(item[0] == "reconcile" for item in self.resumed_items()))
             self.assertIsNone(self.ok("next")["decisionQueue"]["askNext"])
             self.ok(command, *args, "--writer", "lead", "--seen", self.ok("next")["token"])
-            self.assertEqual(self.ledger.read_bytes(), ledger)
+            self.assertEqual(ledger_bytes(self.ledger), ledger)
             self.assertFalse(any(item[0] == "reconcile" for item in self.resumed_items()))
 
         interrupt("reconcile-card", ("--claim", claim["id"], "--receipt", self.delivery(claim)), 5, "shown")
@@ -520,8 +531,8 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(self.ok("next")["launchable"], ["report"])
 
     def test_changed_inputs_and_every_affected_descendant_need_a_current_disposition(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS, "--block", "demo/report")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?", blocks=["demo/report"]))
+        self.decide(*asked("Which deadline?"))
         tasks = [task("report"), task("check", "verifier", dependsOn=["report"]), task("other")]
         plan = dict(decisionIds=["D1", "D2"], decisionAreas=["Audience", "Deadline", "Translation", "Dates"])
         self.start(*tasks, **plan, decisionRoutes=[{"topic": "Translation", "after": ["D1"]}])
@@ -562,21 +573,21 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(out["decisionQueue"]["askNext"], "D2")
         self.assertIn("present", [a["type"] for a in out["actions"]])
         original = self.host_file.read_bytes()
-        ledger = self.ledger.read_bytes()
+        ledger = ledger_bytes(self.ledger)
         self.original("message", "ruling", "External too", purpose="design", revision="v2")
         changed = self.ok("next")["decisionQueue"]
         self.assertEqual(changed["gaps"], ["A1"])
         self.assertIn("task:check", changed["reconsider"])
         self.assertNotIn("D2", changed["reconsider"])
         self.assertEqual(changed["coverage"]["A4"], after["coverage"]["A4"])
-        self.assertEqual(self.ledger.read_bytes(), ledger)
+        self.assertEqual(ledger_bytes(self.ledger), ledger)
         self.host_file.write_bytes(original)
         self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
         self.plan(*tasks, **{**plan, "goal": "Prepare a public report"})
         self.ok("sync", seen=False)
         goal = self.ok("next")["decisionQueue"]
         self.assertIn("D1", goal["reviewIds"])
-        self.assertEqual(json.loads(self.ledger.read_bytes())["entries"][0]["ruling"]["text"], "Internal only")
+        self.assertEqual(decisions.load(self.ledger)["entries"][0]["ruling"]["text"], "Internal only")
         self.assertIn("--change", self.refused(*review, *areas[:8], *resolution[4:], *areas[-4:]))
 
     def test_modified_handoff_at_the_same_path_reopens_only_its_basis(self):
@@ -624,14 +635,14 @@ class Reviews(checkpoint.Checkpoint):
         self.claim("D1")
 
     def test_only_a_card_resting_on_a_change_waits_and_batches_release_it(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which wording?", after=["D1"]))
+        self.decide(*asked("Which deadline?"))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
         self.decide("shown", "D1", "--where", "reply 1")
         self.decide("answer", "D1", "--source", "owner", "--where", "message", "--ruling", "Internal only")
         self.link_answer("D1", "design")
-        self.decide("add", "--question", "Which printer?", *FIELDS, "--block", "demo/report")
+        self.decide(*asked("Which printer?", blocks=["demo/report"]))
         queue = self.ok("next")["decisionQueue"]
         self.assertEqual((queue["heldCards"], queue["askNext"]), ({"D2": ["D1"]}, "D4"))
         self.assertIn("D2 waits for review-decisions on D1", self.claim("D2", reject=True))
@@ -647,12 +658,12 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(queue["changes"][0]["digest"], digests["D4"])
 
     def test_a_change_waiting_for_review_keeps_the_links_it_had_before_a_batch(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1")
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which wording?", after=["D1"]))
+        self.decide(*asked("Which deadline?"))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
-        self.decide("edit", "D1", "--why", "The brief names two audiences")
-        self.decide("edit", "D3", "--why", "The brief names two dates")
+        revised(self.decide, "edit", "D1", why="The brief names two audiences")
+        revised(self.decide, "edit", "D3", why="The brief names two dates")
         self.decide("edit", "D2", "--after", "D3")
         queue = self.ok("next")["decisionQueue"]
         digest = next(c["digest"] for c in queue["changes"] if c["id"] == "D2")
@@ -661,12 +672,12 @@ class Reviews(checkpoint.Checkpoint):
         self.assertEqual(self.ok("next")["decisionQueue"]["heldCards"], {"D2": ["D1", "D3"]})
 
     def test_an_item_two_changes_affect_is_explained_once_with_the_last_of_them(self):
-        self.decide("add", "--question", "Which audience?", *FIELDS)
-        self.decide("add", "--question", "Which deadline?", *FIELDS)
-        self.decide("add", "--question", "Which wording?", *FIELDS, "--after", "D1", "--after", "D2")
+        self.decide(*asked("Which audience?"))
+        self.decide(*asked("Which deadline?"))
+        self.decide(*asked("Which wording?", after=["D1", "D2"]))
         self.seated_review(task("report"), decisionIds=["D1", "D2", "D3"])
-        self.decide("edit", "D1", "--why", "The brief names two audiences")
-        self.decide("edit", "D2", "--why", "The brief names two dates")
+        revised(self.decide, "edit", "D1", why="The brief names two audiences")
+        revised(self.decide, "edit", "D2", why="The brief names two dates")
         digests = {c["id"]: c["digest"] for c in self.ok("next")["decisionQueue"]["changes"]}
 
         def batch(key):
@@ -678,6 +689,30 @@ class Reviews(checkpoint.Checkpoint):
         self.assertIn("D3", self.refused(*batch("D2")))
         self.ok(*batch("D2"), "--reconsider", "D3", "retain", "Wording fits both answers")
         self.assertFalse(self.ok("next")["decisionQueue"]["reviewRequired"])
+
+    def test_a_new_ruling_reconsiders_what_it_cites_and_the_three_closest_by_words(self):
+        for number, question in enumerate(("Which paint goes on the shed?", "Which delimiter splits the export columns?",
+                                           "Which header names the export columns?", "Which order sorts export columns?",
+                                           "Who buys lunch on Friday?"), 1):
+            self.decide(*asked(question))
+            self.decide("shown", f"D{number}", "--where", "reply 1")
+            self.decide("answer", f"D{number}", "--source", "owner", "--where", "message", "--ruling", "Go ahead")
+        self.decide(*asked("Which encoding do the export columns take, given D1?"))
+        self.seated_review(task("report"), decisionIds=["D6"])
+        self.decide("shown", "D6", "--where", "reply 2")
+        self.decide("answer", "D6", "--source", "owner", "--where", "message", "--ruling", "Unicode")
+        self.link_answer("D6", "design")
+        out = self.ok("next")
+        queue = out["decisionQueue"]
+        self.assertEqual(queue["reconsider"], ["D1", "D2", "D3", "D4"])
+        self.assertEqual((queue["heldForReview"], queue["heldCards"]), ([], {}))
+        review = ("review-decisions", "--impact", "Exports are Unicode",
+                  *(part for c in queue["changes"] for part in ("--change", c["id"], c["digest"], "retain",
+                                                                 "The ruling stands as given")))
+        self.assertIn("D2", self.refused(*review))
+        self.ok(*review, *(part for ident in queue["reconsider"]
+                           for part in ("--reconsider", ident, "retain", "Nothing about it changes")))
+        self.assertEqual(self.ok("next")["decisionQueue"]["reconsider"], [])
 
     def test_work_on_one_outcome_leaves_other_work_under_the_same_area_alone(self):
         self.seated_review(task("report"), task("notes"), decisionAreas=["Format"],
@@ -694,17 +729,17 @@ class Reviews(checkpoint.Checkpoint):
 
     def test_an_unlinked_question_is_named_before_and_at_the_claim(self):
         self.seated_review(task("report"))
-        self.decide("add", "--question", "Which printer?", *FIELDS)
-        self.decide("add", "--question", "Which venue?", *FIELDS, "--block", "elsewhere/venue")
+        self.decide(*asked("Which printer?"))
+        self.decide(*asked("Which venue?", blocks=["elsewhere/venue"]))
         start = datetime.fromisoformat(self.state()["run"]["startedAt"])
         west, east = timezone(timedelta(hours=-9)), timezone(timedelta(hours=9))
-        ledger = json.loads(self.ledger.read_bytes())
+        ledger = decisions.load(self.ledger)
         ledger["entries"][0]["added"] = (start + timedelta(milliseconds=1)).astimezone(west).isoformat()
-        self.ledger.write_text(json.dumps(ledger))
-        self.decide("add", "--question", "Which font?", *FIELDS)
-        ledger = json.loads(self.ledger.read_bytes())
+        decisions.save(self.ledger, ledger)
+        self.decide(*asked("Which font?"))
+        ledger = decisions.load(self.ledger)
         ledger["entries"][2]["added"] = (start - timedelta(hours=1)).astimezone(east).isoformat()  # before the run
-        self.ledger.write_text(json.dumps(ledger))
+        decisions.save(self.ledger, ledger)
         notices = " ".join(self.ok("next")["notices"])
         self.assertIn("Open D1 is not linked to this run", notices)
         self.assertNotIn("D2", notices)
@@ -716,9 +751,9 @@ class Reviews(checkpoint.Checkpoint):
 
     def test_merged_cycle_is_a_fault_even_when_one_parent_is_outside_the_run(self):
         self.ask("report")
-        self.decide("add", "--question", "Other?", *FIELDS, "--after", "D1")
+        self.decide(*asked("Other?", after=["D1"]))
         self.start(task("report"))
-        ledger = json.loads(self.ledger.read_bytes())
+        ledger = decisions.load(self.ledger)
         ledger["entries"][0]["after"] = ["D2"]
-        self.ledger.write_text(json.dumps(ledger))
+        decisions.save(self.ledger, ledger)
         self.assertIn("cycle", self.ok("next")["decisionQueue"]["fault"])

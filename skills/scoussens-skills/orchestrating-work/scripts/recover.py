@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recovery checkpoint for a lead whose orb or checkout may be lost, with the committed work of one branch.
+"""Recovery checkpoint for a lead whose machine or checkout may be lost, with the committed work of one branch.
 
 Usage:
   recover.py binding --handle ID [--root DIR] [--skill DIR --recorder PATH --quality PATH]

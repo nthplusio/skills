@@ -132,7 +132,7 @@ def simple(words, root, cwd):
         return bool(re.fullmatch(r"\$\{?(?:runner|run|quality|recover|decisions|intake|recorder)(?:_py)?\}?", program, re.I)
                     or args and args[0] in {"resume", "next", "sync", "route", "record", "intake-sync", "pending",
                                          "observe", "reconcile", "review-decisions", "link-ruling", "stop-check",
-                                         "brief", "freeze", "import", "binding", "check", "amp-sources"})
+                                         "brief", "freeze", "import", "binding", "check", "amp-sources", "keep-citation"})
     script = Path(program)
     return script.name in RECORDER and (not script.is_absolute() or script.parent.resolve() == Path(__file__).parent
                                         or re.search(r"/orchestrating-work(?:@[^/]+)?/scripts/", program) is not None)

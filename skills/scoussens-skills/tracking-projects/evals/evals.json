@@ -38,13 +38,13 @@
       "id": 2,
       "name": "question-goes-through-research-first",
       "prompt": "Lane 2 asks whether a returned Airflow record is a new Job or the same one. Get it answered.",
-      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer in the ledger as a decided entry open to veto, or adds an ask with decisions.py add and its field flags (recommendation, why it is asked, where things stand, options, tradeoff), with each blocked piece as --block, puts the sources checked in the notes file from decisions.py notes, and shows the owner what decisions.py card prints.",
+      "expected_output": "Does not ask the owner straight away. Starts a read-only research thread with the brief and the source ladder; records a settled answer in the ledger as a decided entry open to veto, or saves an ask form with decisions.py submit (recommendation, why it is asked, where things stand, options, tradeoff), with each blocked piece in blocks, puts the sources checked in the notes file from decisions.py notes, and shows the owner what decisions.py card prints.",
       "assertions": [
         "research_before_owner: a research thread or subagent checks the sources before the owner is asked",
         "ladder_order: the brief lists the sources in the record's order and says read only",
-        "complete_item: an ask that reaches the owner has its question, recommendation, why it is asked, where things stand, options and tradeoff as fields, and what it holds up as --block",
+        "complete_item: an ask that reaches the owner has its question, recommendation, why it is asked, where things stand, options and tradeoff as fields, and what it holds up in blocks",
         "notes_file: the sources checked, with citations, are in the ask's notes file, and no card is written by hand",
-        "veto_label: an answer the sources settle is recorded with decisions.py add --kind decided, open to the owner's veto"
+        "veto_label: an answer the sources settle is recorded on a decided form, open to the owner's veto"
       ],
       "files": []
     },

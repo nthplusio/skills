@@ -191,7 +191,7 @@ def main(argv=None):
         command = commands.add_parser(name)
         command.add_argument("file")
     command.add_argument("--words", required=True, help="the owner's whole reply")
-    command.add_argument("--where", required=True, help="a link to that reply, or the thread and message number")
+    command.add_argument("--where", required=True, help="a link to that reply, or the conversation and message number")
     args = parser.parse_args(argv)
     if args.command == "template":
         print(json.dumps(TEMPLATE, indent=2))

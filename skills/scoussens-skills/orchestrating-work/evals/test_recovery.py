@@ -164,6 +164,29 @@ class Recovery(test_run.Repository):
         self.assertIn("restore .orchestrate/demo/report-cursor.json",
                       self.recover("save", "--root", self.root, ok=False))
 
+    def test_a_checkpoint_holds_every_record_and_a_lost_one_is_damage(self):
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        ledger.unlink()
+
+        def decide(*args):
+            subprocess.run([sys.executable, "-B", str(test_run.DECISIONS), *args], check=True, cwd=self.root,
+                           env=self.env, capture_output=True)
+
+        for question in ("Which branch?", "Which remote?"):
+            decide(*test_run.asked(question))
+        decide("migrate")
+        whole = decisions.load(ledger)
+        self.save()
+        record = self.root / ".nthplusio-skills/decisions/D2.json"
+        good = record.read_bytes()
+        record.unlink()
+        self.assertIn("restore .nthplusio-skills/decisions/D2.json", self.recover("save", "--root", self.root, ok=False))
+        self.recover("restore", "--root", self.root)
+        self.assertEqual(record.read_bytes(), good)
+        fresh = self.clone()
+        self.recover("restore", "--root", fresh)
+        self.assertEqual(decisions.load(fresh / ledger.relative_to(self.root)), whole)
+
     def test_a_snapshot_mid_operation_or_missing_a_record_is_refused(self):
         self.save()
         before = self.latest()[0]["generation"]

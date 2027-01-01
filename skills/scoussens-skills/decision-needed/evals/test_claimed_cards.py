@@ -33,10 +33,15 @@ class ClaimedCards(unittest.TestCase):
         self.ledger.with_name("config.json").write_text(json.dumps(
             {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
         self.run_ok("git", "init", "-q")
-        self.decide("add", "--kind", "decided", "--question", "Keep three retries.", "--why", "Chosen by the lead.")
-        self.decide("add", "--question", "Accept ADR 183?", "--recommendation", "(a) Accept it.", "--why", "It is due.",
-                    "--now", "Review waits.", "--option", "accept: unblock", "--option", "reject: keep blocked",
-                    "--block", "review:adr:183")
+        # An existing version 7 ledger: these tests edit its one file, and only migrate would move it.
+        self.ledger.write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                           "nextId": 1, "entries": []}))
+        self.submit({"template": "decided", "decided": "Keep three retries.", "by": "the lead",
+                     "why": "The calls are flaky.", "undo": "change the retry count"})
+        self.submit({"template": "approval", "question": "Accept ADR 183?", "why": "It is due.", "now": "Review waits.",
+                     "options": [{"text": "accept: unblock", "recommended": {"because": "It is ready."}},
+                                 {"text": "reject: keep blocked"}],
+                     "blocks": ["review:adr:183"]})
         self.decide("shown", "D1", "D2", "--where", "reply 1")
         self.decide("answer", "D2", "--source", "owner", "--where", "message 2", "--ruling", "D2a")
         body = "# P\n\n## Decisions\n" + ROWS.format("")
@@ -65,6 +70,11 @@ class ClaimedCards(unittest.TestCase):
 
     def decide(self, *args):
         return self.run_ok(*self.script("decision-needed", "decisions.py", *args))
+
+    def submit(self, form):
+        filled = self.root / "form.json"
+        filled.write_text(json.dumps(form))
+        self.decide("submit", str(filled))
 
     def readers(self):
         return {"recorder": self.run_in(*self.inline("orchestrating-work", RECORDER)),

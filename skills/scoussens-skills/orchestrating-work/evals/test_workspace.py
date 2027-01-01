@@ -3,7 +3,7 @@
 import json
 import subprocess
 import sys
-from test_run import PINNED, SCRIPT, Workspace
+from test_run import PINNED, SCRIPT, Workspace, decided
 
 
 class Assignment(Workspace):
@@ -330,8 +330,8 @@ class Assignment(Workspace):
     def test_a_lead_cannot_upgrade_its_own_policy_to_retire_a_criterion(self):
         self.start({**self.research, "acceptance": ["Keep the date"]}, repoUrl=None, baseBranch=None)
         ledger = self.root / ".nthplusio-skills" / "decisions.json"
-        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "add", "--ledger", ledger,
-                        "--kind", "decided", "--question", "Drop the date", "--why", "Less time", "--level", "high",
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), *decided("Drop the date", "Less time"),
+                        "--ledger", ledger, "--level", "high",
                         "--row", "material-one", "--policy-version", "1", "--criterion", "dates.1",
                         "--evidence", "Original retained"], check=True, capture_output=True, env=self.env)
         with self.assertRaises(subprocess.CalledProcessError) as refused:

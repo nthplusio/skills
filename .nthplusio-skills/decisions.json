@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "published": "https://ampcode.com/artifacts/skills-decisions-0ea8492d-e084-41ef-83ce-7b7bb6dd58b2",
   "notesPublished": null,
   "links": [],
-  "nextId": 74,
+  "nextId": 81,
   "entries": [
     {
       "consequences": null,
@@ -109,7 +109,11 @@
     },
     {
       "consequences": null,
-      "supersededBy": null,
+      "supersededBy": {
+        "by": "D74",
+        "at": "2026-12-31T01:07:21.352+00:00",
+        "reason": "The owner chose D74a on 31 December: one ledger per repository, with each decision in its own file."
+      },
       "after": [],
       "determination": null,
       "id": "D4",
@@ -197,7 +201,11 @@
     },
     {
       "consequences": [],
-      "supersededBy": null,
+      "supersededBy": {
+        "by": "D74",
+        "at": "2026-12-31T01:07:21.454+00:00",
+        "reason": "D7 was the lead's reading of D4, which D74 replaces. One ledger per repository and the <rootSlug>/<task> block form both carry on under D74."
+      },
       "after": [],
       "determination": null,
       "id": "D7",
@@ -206,7 +214,7 @@
       "recommendation": "",
       "options": [],
       "blocks": [],
-      "status": "standing",
+      "status": "superseded",
       "ruling": null,
       "withdrawn": null,
       "shown": {
@@ -2205,10 +2213,291 @@
         "where": "https://ampcode.com/threads/T-01a28aed-6818-752c-aa1a-ea61ad2dd7e9 (lead reply after the owner chose (a), 21 December)"
       },
       "added": "2026-12-21T19:52:50.752+00:00"
+    },
+    {
+      "id": "D74",
+      "kind": "ask",
+      "question": "Replace your 14 December ruling that every skill uses one decisions file, so that each decision becomes its own file under one ledger per repository?",
+      "recommendation": "(a) Replace it. Each repository keeps one ledger that every skill reads; only its entries move to one file each.",
+      "why": "Your 30 December plan gives each decision its own file. On 14 December you ruled that every skill uses one decisions file. The two conflict, and the goal you approved lists this ruling as owed.",
+      "now": "Pull request 1, which changes no stored format, is being built. Pull requests 2 to 4 wait on this answer.",
+      "example": "",
+      "options": [
+        "Replace it: one ledger per repository, one file per decision. Pull requests 2 to 4 go ahead.",
+        "Keep one file. The run ends with pull request 1 alone: more options and fuller briefs, but no per-decision files, lookups or upgrade command."
+      ],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "A large ledger becomes hundreds of small files, and every installed copy of the script must be updated before a ledger is upgraded.",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "owner",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "irreversible",
+        "criteria": [
+          "R4"
+        ],
+        "evidence": [
+          "D4 is the owner's 14 December ruling that every skill uses one decisions file; the approved goal lists its replacement as an input the owner still owes"
+        ]
+      },
+      "consequences": [
+        {
+          "id": "D74.1",
+          "kind": "work",
+          "what": "Build pull requests 2 to 4: one JSON record per decision behind one ledger, checked templates, an explicit migrate, bounded lookups and the document check.",
+          "tasks": [
+            "decision-records-build/record-files",
+            "decision-records-build/forms",
+            "decision-records-build/own-words",
+            "decision-records-build/callers",
+            "decision-records-build/lookups",
+            "decision-records-build/brief-snapshot",
+            "decision-records-build/doc-check"
+          ],
+          "party": "",
+          "next": "",
+          "state": "open",
+          "added": "2026-12-31T01:19:12.274+00:00",
+          "implemented": null,
+          "verified": null,
+          "resolved": null,
+          "dropped": null
+        }
+      ],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "answered",
+      "ruling": {
+        "text": "D74a",
+        "at": "2026-12-31T01:05:34.307000+00:00",
+        "where": "M-035NxcPNvL5Pc1ZUzllw9h"
+      },
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T00:16:46.632000+00:00",
+        "where": "M-035NwPojjvwzoagJ45gfXI"
+      },
+      "added": "2026-12-31T00:02:03.720+00:00"
+    },
+    {
+      "id": "D75",
+      "kind": "decided",
+      "question": "A card's total word cap grows by 30 words for each option beyond the fourth; every field and option keeps its own cap.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D38's fixed totals of 170 and 210: the approved goal requires a twelve-option card. Undo by restoring two constants in decisions.py.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R1"
+        ],
+        "evidence": [
+          "The cap is two constants in decisions.py; changing them back alters no stored card",
+          "Approved criterion 1 requires a twelve-option card, which cannot fit D38's fixed 170 words"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T00:08:37.290000+00:00",
+        "where": "Claimed for delivery; no receipt yet"
+      },
+      "added": "2026-12-31T00:02:09.459+00:00"
+    },
+    {
+      "id": "D76",
+      "kind": "ask",
+      "question": "Will you allow me to push this run's pull request branches to nthplusio/skills?",
+      "recommendation": "Send the line in the step. It covers only branches whose names start with feat/decision-records- and permits no merge.",
+      "why": "The goal you approved ends with four pull requests open, but the recorder lets the lead push only on your own message naming the action and the target.",
+      "now": "Workers may already push their own task branches. Pull request 1's combined branch stays in my checkout until you send this.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow push on origin/feat/decision-records-* for goal decision-records-build-20261231T000254` as a message with nothing else in it."
+      ],
+      "ifWait": "Pull request 1 is built and checked locally but cannot be pushed, so it cannot open and pull request 2's workers cannot start from it.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": {
+        "by": "D80",
+        "at": "2026-12-31T01:39:57.249+00:00",
+        "reason": "Revised ask"
+      },
+      "legacy": false,
+      "status": "superseded",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T01:23:33.502000+00:00",
+        "where": "Claimed for delivery; no receipt yet"
+      },
+      "added": "2026-12-31T00:05:51.147+00:00"
+    },
+    {
+      "id": "D77",
+      "kind": "ask",
+      "question": "Will you allow me to open this run's pull requests on nthplusio/skills?",
+      "recommendation": "Send the line in the step. It permits opening pull requests on that repository for this goal and no merge.",
+      "why": "The goal you approved ends with four pull requests open, but the recorder lets the lead open one only on your own message naming the action and the target.",
+      "now": "No pull request exists for this run yet. Pull request 1 is being built.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow open-pr on nthplusio/skills for goal decision-records-build-20261231T000254` as a message with nothing else in it."
+      ],
+      "ifWait": "Finished branches sit on the remote with no pull request, so CI does not run on them and nothing reaches you for review.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "withdrawn",
+      "ruling": null,
+      "withdrawn": {
+        "at": "2026-12-31T01:39:57.362+00:00",
+        "reason": "Folded into D80, which asks for the push, pull request and records permissions in one card"
+      },
+      "shown": null,
+      "added": "2026-12-31T00:05:51.253+00:00"
+    },
+    {
+      "id": "D78",
+      "kind": "decided",
+      "question": "A ledger changes format only through an explicit migrate command; until it runs, the upgraded script reads and writes the ledger in today's single-file format.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D37's rewrite on first save: your approved criterion 9 requires it, and D74a lets pull request 2 go ahead. Undo by reverting pull request 2.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R9"
+        ],
+        "evidence": [
+          "The upgrade path is code in decisions.py; no real ledger is migrated in this run, so reverting the commit restores first-save upgrades",
+          "Approved criterion 9 already requires that a ledger changes format only through an explicit migrate command",
+          "The owner answered D74a, which lets pull requests 2 to 4 go ahead as the approved plan describes them"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T01:24:13.890000+00:00",
+        "where": "M-035Ny4WROSsCeaGwFfukm6"
+      },
+      "added": "2026-12-31T01:17:55.632+00:00"
+    },
+    {
+      "id": "D79",
+      "kind": "decided",
+      "question": "Once each decision is its own file, a new decision takes its number by creating that file, and check names the command that repairs a number two branches both took.",
+      "recommendation": "",
+      "why": "The lead chose this on 31 December, replacing D11's repair by hand inside one file: the approved plan takes numbers this way. A clash is still refused and never merged automatically. Undo by reverting pull request 2.",
+      "now": "",
+      "example": "",
+      "options": [],
+      "steps": [],
+      "ifWait": "",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": {
+        "actor": "lead",
+        "level": "balanced",
+        "policyVersion": 1,
+        "row": "minor-one",
+        "criteria": [
+          "R4"
+        ],
+        "evidence": [
+          "How a number is taken and how check words the repair are code in decisions.py; reverting restores the counter in the ledger file",
+          "The approved plan's design section says a new id is taken by creating its file exclusively",
+          "D11's rule that a repeated id is refused and repaired by hand, with no automatic merge, carries on"
+        ]
+      },
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "standing",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T01:24:13.890000+00:00",
+        "where": "M-035Ny4WROSsCeaGwFfukm6"
+      },
+      "added": "2026-12-31T01:17:55.737+00:00"
+    },
+    {
+      "id": "D80",
+      "kind": "ask",
+      "question": "Will you give this run three permissions: to push its pull request branches, to open the pull requests, and to keep its records in a folder that survives this orb?",
+      "recommendation": "Send the three lines in the steps. They cover only this run, permit no merge, and the folder holds only the run's own records.",
+      "why": "The goal ends with four pull requests open. The recorder lets the lead push, open a pull request or close a finished worker only with your own message and a records folder.",
+      "now": "Pull request 1's pieces are merged in my checkout only.",
+      "example": "",
+      "options": [],
+      "steps": [
+        "Send `Allow push on origin/feat/decision-records-* for goal decision-records-build-20261231T000254` as a message with nothing else in it.",
+        "Send `Allow open-pr on nthplusio/skills for goal decision-records-build-20261231T000254` the same way.",
+        "Send `Keep this run's records in .amp/in/orb-backup` the same way."
+      ],
+      "ifWait": "Work continues in my checkout, but nothing can be pushed or opened, and finished workers stay open.",
+      "tradeoff": "",
+      "blocks": [],
+      "after": [],
+      "determination": null,
+      "consequences": [],
+      "supersededBy": null,
+      "legacy": false,
+      "status": "open",
+      "ruling": null,
+      "withdrawn": null,
+      "shown": {
+        "at": "2026-12-31T01:41:48.834000+00:00",
+        "where": "M-035NyVFXEfo8zumCO0Yvs0"
+      },
+      "added": "2026-12-31T01:39:57.249+00:00",
+      "replaces": "D76"
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "cc98c6bd3e56b33ac6f32f30f39faf0ec0fbfebe80ebba9b535e03d19d7efbcf",
+  "publishedRevision": "c4c98fae818ac11f2e1f4b91adf316f93a7d95f172601cc02b15fb18f4ee6f2e",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",

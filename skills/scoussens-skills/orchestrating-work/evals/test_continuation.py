@@ -4,6 +4,7 @@ run.py stop-check: whether a lead may end its turn. Every case is a synthetic ru
 
 from datetime import datetime, timedelta, timezone
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -75,14 +76,16 @@ class Checkpoint(base.Workspace):
         self.ok("inspect", *[part for name in names for part in ("--task", name)], "--state", state, *extra)
 
     def decide(self, *args):
-        done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *map(str, args), "--ledger", str(self.ledger)],
-                              capture_output=True, text=True, env=self.env, cwd=self.root)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        said = []
+        for command in base.as_recorded(self.ledger, args):
+            done = subprocess.run([sys.executable, "-B", str(base.DECISIONS), *command, "--ledger", str(self.ledger)],
+                                  capture_output=True, text=True, env=self.env, cwd=self.root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout.strip())
+        return said[0]
 
     def ask(self, *tasks):
-        flags = [part for name in tasks for part in ("--block", f"demo/{name}")]
-        ident = self.decide("add", "--question", "Which branch?", *base.FIELDS, *flags)
+        ident = self.decide(*base.asked("Which branch?", blocks=[f"demo/{name}" for name in tasks]))
         return ident.split()[0]
 
     def show(self, ident):
@@ -203,6 +206,7 @@ class Watchdog(Checkpoint):
         self.assertFalse(self.wakes())
         self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Use main.")
         self.link_answer(ident, "design")
+        self.decide("consequence", ident, "--kind", "none", "--what", "The planned task covers it")
         self.assertEqual(self.ok("next")["launchable"], [])
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
         self.assertTrue(self.wakes())
@@ -220,6 +224,7 @@ class Watchdog(Checkpoint):
         self.ask("elsewhere")
         other = self.ledger.with_name("decisions-team.json")
         other.write_bytes(self.ledger.read_bytes())
+        shutil.copytree(self.ledger.with_suffix(""), other.with_suffix(""))  # with its decisions, one file each
         out = self.ok("next")
         self.assertIn(str(other), out["decisions"]["fault"])
         self.assertEqual(out["launchable"], [])
@@ -569,8 +574,11 @@ class Gates(Checkpoint):
                          ("awaiting_owner", "owner", True))
         self.assertEqual(waiting["gates"], [{"kind": "owner", "what": "a waits on the owner's answer", "asks": [ident]}])
         self.assertIn("end your turn", waiting["next"]["do"])
+        for command in ("reply-card", "link-ruling"):  # either records an answer so that it is held
+            self.assertIn(command, waiting["next"]["do"])
         self.decide("answer", ident, "--source", "owner", "--where", "owner message", "--ruling", "Target main.")
         self.link_answer(ident, "design")
+        self.decide("consequence", ident, "--kind", "none", "--what", "The planned task covers it")
         self.assertIn("review-decisions", self.check(safe=False)["next"]["do"])
         self.ok("review-decisions", "--impact", "Use main")
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["actionable-work"])  # a can launch now
@@ -668,13 +676,13 @@ class Gates(Checkpoint):
         report = self.check(safe=False)
         self.assertEqual(self.kinds_of(report), ["pending-closure"])
         self.assertIn("takes the owner's leave", report["refusals"][0]["what"])
-        other = self.decide("add", "--question", "Which tone?", *base.FIELDS, "--block", "other/copy").split()[0]
+        other = self.decide(*base.asked("Which tone?", blocks=["other/copy"])).split()[0]
         self.show(other)
         self.assertIn(["close-worker", "demo/T-look"], self.resumed_items())
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["pending-closure"])
         self.assertTrue(Watchdog.wakes(self))
         block = self.ok("next")["toClose"][0]["closureBlock"]
-        ident = self.decide("add", "--question", "Close the research worker?", *base.FIELDS, "--block", block).split()[0]
+        ident = self.decide(*base.asked("Close the research worker?", blocks=[block])).split()[0]
         self.check(safe=False)  # the owner has not seen the question yet
         self.show(ident)
         wait = self.check()

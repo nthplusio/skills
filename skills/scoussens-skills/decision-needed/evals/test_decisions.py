@@ -26,10 +26,6 @@ SCHEMA = SKILL / "assets" / "decisions.schema.json"
 FIXTURE = SKILL / "evals" / "fixtures" / "ledger-all-statuses.json"
 VERSION_1 = SKILL / "evals" / "fixtures" / "ledger-version-1.json"  # the shape that held a free-form card
 VERSION_4 = SKILL / "evals" / "fixtures" / "ledger-version-4.json"  # before follow-ups and supersession
-# The fields every ask needs, for a test that is about something else.
-ASK = ("--recommendation", "Take the first.", "--why", "The owner asked.", "--now", "Nothing has started.",
-       "--option", "first", "--option", "second")
-WHY = ("--why", "Chosen by the lead.")
 MOMENT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+|-)\d{2}:\d{2}$")
 
 
@@ -66,7 +62,22 @@ class CliTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return Result(done)
 
+    def on_form(self, args):
+        """args as import takes them: --question and --kind, which say what was decided, become a filled form."""
+        if args[0] != "import" or "--question" not in args:
+            return args
+        rest, said = list(args[1:]), {"--kind": "ask"}
+        for flag in ("--question", "--kind"):
+            if flag in rest:
+                at = rest.index(flag)
+                said[flag] = rest[at + 1]
+                del rest[at:at + 2]
+        file = self.root / "imported.json"
+        file.write_text(json.dumps(self.form(said["--question"], said["--kind"])), encoding="utf-8")
+        return ("import", str(file), *rest)
+
     def ok(self, *args, **kwargs):
+        args = self.on_form(args) if args else args
         if args and args[0] == "answer":
             args = (*args, "--source", "owner")
             if "--where" not in args:
@@ -85,20 +96,57 @@ class CliTest(unittest.TestCase):
         for needle in needles:
             self.assertIn(needle, result.err)
 
-    def add(self, question="Question?", kind="ask", blocks=(), options=("first", "second"),
-            recommendation="Take the first.", why="The owner asked.", now="Nothing has started.", **more):
-        """One entry with the least a card needs; more holds further flags by field name, such as tradeoff."""
-        args = ["add", "--kind", kind, "--question", question, "--why", why]
-        if kind == "ask":
-            args += ["--recommendation", recommendation, "--now", now]
-            for option in options:
-                args += ["--option", option]
-        for name in blocks:
-            args += ["--block", name]
-        for name, value in more.items():
+    def form(self, question="Question?", kind="ask", blocks=(), options=("first", "second"),
+             recommendation="Take the first.", why="The owner asked.", now="Nothing has started.",
+             because="It comes first.", tradeoff=None, **more):
+        """A filled form with the least a card needs; more holds further form fields. A decided entry takes the
+        decided form. With steps it is the action form, whose recommendation is free text. Otherwise it is the
+        approval form, which keeps each of its two options' strings as given and recommends the first."""
+        held = {"blocks": list(blocks)} if blocks else {}
+        if kind == "decided":
+            return {"template": "decided", "decided": question, "by": "the lead", "why": why, "undo": "revert it",
+                    **held, **more}
+        flag = {"gives_up": tradeoff} if tradeoff else {}
+        form = {"question": question, "why": why, "now": now, **held, **more}
+        if "steps" in form:
+            return {"template": "action", "if_wait": "The work waits.", **form,
+                    "recommended": {"because": recommendation, **flag}}
+        form.update(template="approval", options=[{"text": text} for text in options])
+        form["options"][0]["recommended"] = {"because": because, **flag}
+        return form
+
+    def card_form(self, ident, **changes):
+        """The form `new --from` prints for a decision, with these fields in place of its own."""
+        return {**json.loads(self.ok("new", "--from", ident).out), **changes}
+
+    def send(self, form, *command, **run):
+        """Gives a form on standard input to submit, or to the edit or replace and id that command starts with."""
+        verb, *rest = command or ("submit",)
+        place = 0 if verb == "submit" else 1
+        return self.run_cli(verb, *rest[:place], "-", *rest[place:], stdin=json.dumps(form).encode("utf-8"), **run)
+
+    def sent(self, form, *command, **run):
+        """As send, for a form that must save. A submit with no ledger yet starts from an empty version 7 file, the
+        format most of these tests are about; a new ledger's own version is test_forms.py's."""
+        if (not command or command[0] == "submit") and run.get("ledger", True) and not self.ledger.exists():
+            self.version_7()
+        result = self.send(form, *command, **run)
+        self.assertEqual((result.code, result.err), (0, ""), f"{command} {form}")
+        return result.out.strip()
+
+    def add(self, question="Question?", kind="ask", **fields):
+        """Submits the form for these fields and returns the new id. `at` and the determination go on the command."""
+        flags = []
+        for name in ("at", "level", "row", "policy_version", "criterion", "evidence"):
+            value = fields.pop(name, [])
             for item in ([value] if isinstance(value, str) else value):
-                args += ["--" + name.replace("_", "-"), item]
-        return self.ok(*args).out.strip()
+                flags += ["--" + name.replace("_", "-"), item]
+        return self.sent(self.form(question, kind, **fields), "submit", *flags)
+
+    def version_7(self):
+        """An existing version 7 ledger that holds nothing: a new ledger is version 8, whatever first saves it."""
+        self.write_ledger({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [], "nextId": 1,
+                           "entries": []})
 
     def data(self):
         return json.loads(self.ledger.read_text(encoding="utf-8"))
@@ -296,9 +344,9 @@ class Lifecycle(CliTest):
                 self.refused(self.run_cli("answer", "D2", "--ruling", "x", "--at", bad), "--at")
         self.assertEqual(self.entry("D2")["status"], "open")
 
-    def test_add_and_withdraw_record_when_it_happened_with_at(self):
-        self.ok("add", "--question", "A?", *ASK, "--at", "2026-11-05T10:00:00-06:00")
-        self.ok("add", "--kind", "decided", "--question", "B", *WHY, "--at", "2026-10-01T09:00:00Z")
+    def test_submit_and_withdraw_record_when_it_happened_with_at(self):
+        self.add("A?", at="2026-11-05T10:00:00-06:00")
+        self.add("B", kind="decided", at="2026-10-01T09:00:00Z")
         self.ok("withdraw", "D1", "--reason", "stopped", "--at", "2026-10-20T08:00:00+01:00")
         self.assertEqual(self.entry("D1")["added"], "2026-11-05T10:00:00-06:00")
         self.assertEqual(self.entry("D2")["added"], "2026-10-01T09:00:00+00:00")
@@ -307,7 +355,7 @@ class Lifecycle(CliTest):
         before = self.ledger.read_bytes()
         for bad in ("2026-11-05T10:00:00", "2026-11-05", "yesterday", "2026-13-05T10:00:00Z"):
             with self.subTest(at=bad):
-                self.refused(self.run_cli("add", "--question", "D?", *ASK, "--at", bad), "--at")
+                self.refused(self.send(self.form("D?"), "submit", "--at", bad), "--at")
                 self.refused(self.run_cli("withdraw", "D3", "--reason", "x", "--at", bad), "--at")
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertRegex(self.entry("D3")["added"], MOMENT)  # the default is now, with its offset
@@ -338,22 +386,25 @@ class Lifecycle(CliTest):
         self.refused(self.run_cli("answer", "D\n9", "--ruling", "yes"), "D 9")  # still one line
 
     def test_decided_entries_hold_nothing_up(self):
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A", *WHY, "--block", "x"), "--block")
+        self.refused(self.send(self.form("A", kind="decided", blocks=["x"])), "the decided form has no field blocks")
         self.assertFalse(self.ledger.exists())
 
-    def test_add_needs_a_question(self):
-        self.refused(self.run_cli("add", *ASK), "--question")
-        self.refused(self.run_cli("add", "--question", "   ", *WHY, "--kind", "decided"), "entries[0].question")
+    def test_a_form_needs_a_question(self):
+        self.refused(self.send(self.form("")), "question is missing")
+        self.refused(self.send(self.form("   ", kind="decided")), "decided is missing")
         self.assertFalse(self.ledger.exists())
 
-    def test_blocks_are_stored_exactly_as_given_and_in_order(self):
+    def test_blocks_are_stored_in_order_and_edit_stores_them_exactly_as_given(self):
         names = ["Final Check", "lint", " padded ", "日本-task", "a/b:c", "lint"]
         self.add("A?", blocks=names)
+        self.assertEqual(self.entry("D1")["blocks"], [name.strip() for name in names])  # a form trims each text
+        self.ok("edit", "D1", *[flag for name in names for flag in ("--block", name)])
         self.assertEqual(self.entry("D1")["blocks"], names)
 
     def test_options_and_recommendation_are_stored(self):
-        self.add("A?", options=["one", "two words"], recommendation="Take one.")
-        self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]), (["one", "two words"], "Take one."))
+        self.add("A?", options=["one", "two words"])
+        self.assertEqual((self.entry("D1")["options"], self.entry("D1")["recommendation"]),
+                         (["one", "two words"], "(a) one. It comes first."))
         self.add("B", kind="decided")
         self.assertEqual((self.entry("D2")["options"], self.entry("D2")["recommendation"], self.entry("D2")["blocks"]), ([], "", []))
 
@@ -385,32 +436,42 @@ class Lifecycle(CliTest):
 class Edit(CliTest):
     def setUp(self):
         super().setUp()
-        self.add("Q?", options=["a", "b"], recommendation="rec", blocks=["x"])
+        self.add("Q?", options=["a", "b"], blocks=["x"])
         self.ok("shown", "D1", "--where", "reply 1")
 
     def test_a_shown_card_refuses_changes_to_each_field(self):
-        self.add("Sign in?", options=[], step="Sign in.")
+        self.add("Sign in?", steps=["Sign in."])
         self.ok("shown", "D2", "--where", "reply 2")
-        changes = {"question": ["--question", "Another?"], "recommendation": ["--recommendation", "other"],
-                   "options": ["--option", "c", "--option", "d"], "why": ["--why", "another reason"],
-                   "now": ["--now", "moved on"], "example": ["--example", "one input"],
-                   "tradeoff": ["--tradeoff", "a cost"], "steps": ["--step", "Sign out."],
-                   "ifWait": ["--if-wait", "The build waits."]}
-        for name, flags in changes.items():
+        changes = {
+            "question": lambda form: form.update(question="Another?"),
+            "recommendation": lambda form: form["options"][0]["recommended"].update(because="It is newer."),
+            "options": lambda form: [option.update(text=text) for option, text in zip(form["options"], ("c", "d"))],
+            "why": lambda form: form.update(why="another reason"),
+            "now": lambda form: form.update(now="moved on"),
+            "example": lambda form: form.update(example="one input"),
+            "tradeoff": lambda form: form["options"][0]["recommended"].update(gives_up="a cost"),
+            "steps": lambda form: form.update(steps=["Sign out."]),
+            "ifWait": lambda form: form.update(if_wait="The build waits.")}
+        for name, change in changes.items():
             with self.subTest(change=name):
                 ident = "D2" if name in ("steps", "ifWait") else "D1"
+                form = self.card_form(ident, blocks=["y"])
+                change(form)
                 before = self.ledger.read_bytes()
-                self.refused(self.run_cli("edit", ident, *flags, "--block", "y"), "shown", f"replace {ident}")
+                result = self.send(form, "edit", ident)
+                self.refused(result, "shown", f"replace {ident}")
+                self.assertNotIn("faults", result.err)  # the form itself fits; only the showing stands in the way
                 self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_a_shown_standing_choice_needs_a_later_ruling(self):
         self.add("Use one copy", kind="decided")
-        self.ok("edit", "D2", "--why", "Less drift.")
+        self.sent(self.form("Use one copy", kind="decided", why="Less drift."), "edit", "D2")
         self.ok("shown", "D2", "--where", "page")
         before = self.ledger.read_bytes()
-        for flag in ("--question", "--why"):
-            self.refused(self.run_cli("edit", "D2", flag, "New wording"), "supersede D2")
-        self.refused(self.run_cli("replace", "D2", "--question", "New choice"), "open ask")
+        for question, why in (("New wording", "Less drift."), ("Use one copy", "New wording")):
+            self.refused(self.send(self.form(question, kind="decided", why=why), "edit", "D2"), "D2 was shown",
+                         "submit a new decision")
+        self.refused(self.send(self.form("New choice", kind="decided"), "replace", "D2"), "open ask")
         self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_replace_preserves_history_and_only_the_new_ask_waits(self):
@@ -418,12 +479,15 @@ class Edit(CliTest):
         before = self.ledger.read_bytes()
         original = self.entry("D1")
         at = "2026-12-21T12:00:00+00:00"
-        self.assertEqual(self.ok("replace", "D1", "--option", "x", "--option", "y", "--at", at).out, "D2\n")
+        form = self.card_form("D1", options=[{"text": "x"}, {"text": "y", "recommended": {"because": "It is newer."}}])
+        done = self.send(form, "replace", "D1", "--at", at)
+        self.assertEqual((done.code, done.err, done.out), (0, "", "D2\n"))
         self.assertEqual(self.ledger.with_suffix(".json.bak").read_bytes(), before)
         old, new = self.data()["entries"]
         self.assertEqual(old["supersededBy"]["by"], "D2")
         self.assertEqual(old, dict(original, status="superseded", supersededBy=old["supersededBy"]))
-        self.assertEqual(new, dict(original, id="D2", replaces="D1", options=["x", "y"], shown=None, added=at))
+        self.assertEqual(new, dict(original, id="D2", replaces="D1", options=["x", "y"],
+                                   recommendation="(b) y. It is newer.", shown=None, added=at))
         self.assertEqual(json.loads(self.ok("list", "--unshown", "--json").out), [new])
         self.assertIn("D1 ask superseded; replaced by D2; Q?", self.ok("list").out)
         self.assertIn("D1 replaced by D2", self.ok("check").out)
@@ -438,22 +502,25 @@ class Edit(CliTest):
                          [1, 0, 1, 1, 0, 0])
 
     def test_old_numbers_refuse_every_action_and_name_the_latest_ask(self):
-        self.ok("replace", "D1", "--question", "Revised?")
+        self.sent(self.card_form("D1", question="Revised?"), "replace", "D1")
         self.ok("shown", "D2", "--where", "reply 2")
-        self.ok("replace", "D2", "--why", "New evidence.")
+        self.sent(self.card_form("D2", why="New evidence."), "replace", "D2")
+        form = self.root / "form.json"
+        form.write_text(json.dumps(self.card_form("D3", why="Change")), encoding="utf-8")
         before = self.ledger.read_bytes()
         for old in ("D1", "D2"):
             for args in [("answer", old, "--ruling", "Yes", "--source", "owner", "--where", "reply 3"),
                          ("shown", "D3", old, "--where", "page"), ("card", old), ("edit", old, "--no-blocks"),
-                         ("replace", old, "--why", "Change"), ("supersede", "D3", "--by", old),
+                         ("edit", old, str(form)), ("replace", old, str(form)), ("new", "--from", old),
+                         ("supersede", "D3", "--by", old),
                          ("consequence", old, "--kind", "none", "--what", "Nothing follows"),
                          ("import", "--id", old, "--question", "Reuse?", "--at", "2026-12-01T10:00:00Z", "--ruling", "Yes")]:
                 with self.subTest(args=args):
-                    self.refused(self.run_cli(*args), old, "D3")
+                    self.refused(self.run_cli(*self.on_form(args)), old, "D3")
                     self.assertEqual(self.ledger.read_bytes(), before)
         self.ok("shown", "D3", "--where", "reply 3")
         self.ok("answer", "D3", "--ruling", "Yes")
-        self.refused(self.run_cli("replace", "D3", "--why", "Change"), "answered")
+        self.refused(self.run_cli("replace", "D3", str(form)), "answered")
         self.refused(self.run_cli("supersede", "D3", "--by", "D1"), "D3", "replaced")
         self.refused(self.run_cli("answer", "D1", "--ruling", "No"), "D3", "answered")
         self.assertIn("none open", self.summary())
@@ -462,14 +529,18 @@ class Edit(CliTest):
         self.add("Before?")
         self.ok("edit", "D1", "--after", "D2")
         self.add("Later?", after=["D1", "D2"])
-        self.add("Also later?", after="D1")
+        self.add("Also later?", after=["D1"])
         self.ok("shown", "D3", "--where", "reply 2")
         before = {p: p.read_bytes() for p in self.ledger.parent.iterdir()}
-        for flags, reason in [(["--option", "only"], "two --option"), (["--after", "D3"], "circle"),
-                              (["--block", " "], "blocks"), (["--at", "bad"], "--at")]:
-            self.refused(self.run_cli("replace", "D1", "--question", "Revised?", *flags), reason)
+        one = [{"text": "only", "recommended": {"because": "It comes first."}}]
+        for changes, flags, reason in (({"options": one}, (), "two or more options"), ({"after": ["D3"]}, (), "circle"),
+                                       ({"blocks": [5]}, (), "blocks[0]"), ({}, ("--at", "bad"), "--at")):
+            form = self.card_form("D1", question="Revised?", **changes)
+            self.refused(self.send(form, "replace", "D1", *flags), reason)
             self.assertEqual({p: p.read_bytes() for p in self.ledger.parent.iterdir()}, before)
-        self.ok("replace", "D1", "--question", "Revised?")
+        self.refused(self.run_cli("edit", "D1", "--block", " "), "blocks")
+        self.assertEqual({p: p.read_bytes() for p in self.ledger.parent.iterdir()}, before)
+        self.sent(self.card_form("D1", question="Revised?"), "replace", "D1")
         self.assertEqual(self.entry("D5")["after"], ["D2"])
         self.assertEqual(self.entry("D3")["after"], ["D5", "D2"])
         self.assertEqual(self.entry("D4")["after"], ["D5"])
@@ -477,7 +548,7 @@ class Edit(CliTest):
         self.refused(self.run_cli("edit", "D4", "--after", "D1"), "D5")
 
     def test_replacement_links_must_match_in_both_directions(self):
-        self.ok("replace", "D1", "--why", "Changed")
+        self.sent(self.card_form("D1", why="Changed"), "replace", "D1")
         ledger = self.data()
         for field, index in [("replaces", 1), ("supersededBy", 0)]:
             broken = copy.deepcopy(ledger)
@@ -494,7 +565,7 @@ class Edit(CliTest):
         self.ok("check")
         self.ok("render")
         self.assertEqual(self.ledger.read_bytes(), before)
-        done = self.run_cli("replace", "D1", "--question", "Next?")
+        done = self.send(self.card_form("D1", question="Next?"), "replace", "D1")
         self.assertEqual((done.code, done.out), (0, "D3\n"))
         self.assertEqual(self.data()["schemaVersion"], 7)
         self.assertEqual(self.entry("D2"), ledger["entries"][1])
@@ -509,16 +580,25 @@ class Edit(CliTest):
         self.assertEqual(self.entry("D1")["blocks"], [])
         self.assertEqual(self.entry("D1")["shown"], shown)
 
-    def test_a_value_that_does_not_change_keeps_shown(self):
+    def test_a_shown_card_is_neither_written_over_nor_replaced_by_itself(self):
         shown = self.entry("D1")["shown"]
-        self.ok("edit", "D1", "--question", "Q?", "--recommendation", "rec", "--option", "a", "--option", "b",
-                "--why", "The owner asked.")
+        before = self.ledger.read_bytes()
+        form = self.card_form("D1")
+        self.refused(self.send(form, "edit", "D1"), "D1 was shown", "replace D1")
+        self.refused(self.send(form, "replace", "D1"), "the form is D1's card as it is")
+        self.assertEqual(self.ledger.read_bytes(), before)
         self.assertEqual(self.entry("D1")["shown"], shown)
+        self.add("Unseen?")
+        entry = self.entry("D2")
+        self.sent(self.card_form("D2"), "edit", "D2")
+        self.assertEqual(self.entry("D2"), entry)
 
     def test_edit_replaces_options_wholesale(self):
         self.add("Unseen?")
-        self.ok("edit", "D2", "--option", "c", "--option", "d")
-        self.assertEqual(self.entry("D2")["options"], ["c", "d"])
+        options = [{"text": "c"}, {"text": "d", "recommended": {"because": "It is newer."}}]
+        self.sent(self.card_form("D2", options=options), "edit", "D2")
+        self.assertEqual((self.entry("D2")["options"], self.entry("D2")["recommendation"]),
+                         (["c", "d"], "(b) d. It is newer."))
 
     def test_edit_refuses_what_it_cannot_do(self):
         self.add("B", kind="decided")
@@ -526,11 +606,12 @@ class Edit(CliTest):
         self.ok("shown", "D3", "--where", "reply 1")
         self.ok("answer", "D3", "--ruling", "yes")
         before = self.ledger.read_bytes()
-        self.refused(self.run_cli("edit", "D1"), "D1", "--question")
-        self.refused(self.run_cli("edit", "D3", "--question", "Z?"), "D3", "answered")
+        self.refused(self.run_cli("edit", "D1"), "D1", "--block", "new --from D1")
+        self.refused(self.send(self.form("Z?"), "edit", "D3"), "D3", "answered")
         self.refused(self.run_cli("edit", "D2", "--block", "x"), "D2")
-        self.refused(self.run_cli("edit", "D1", "--option", "a", "--no-options"), "not both")
-        self.refused(self.run_cli("edit", "D1", "--question", "  "), "nothing was changed", "--question")
+        self.refused(self.run_cli("edit", "D1", "--block", "y", "--no-blocks"), "not both")
+        self.refused(self.send(self.form("  "), "edit", "D1"), "nothing was saved", "question is missing")
+        self.refused(self.send(self.form("Q?"), "edit", "D1", "--block", "y"), "a form holds blocks and after")
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
@@ -577,13 +658,15 @@ class Faults(CliTest):
             "nextId": lambda d: d.update(nextId=True),
             "schemaVersion": lambda d: d.pop("schemaVersion"),
         }
+        filled = self.root / "form.json"
+        filled.write_text(json.dumps(self.form("Q?")), encoding="utf-8")
         for fault, mutate in cases.items():
             with self.subTest(fault=fault):
                 self.fresh("fault-" + re.sub(r"\W+", "-", fault))
                 self.write_ledger(edit(mutate))
                 before = self.ledger.read_bytes()
                 for command in (["summary"], ["check"], ["list"], ["render"], ["shown", "--all"],
-                                ["add", "--question", "Q?", *ASK]):
+                                ["submit", str(filled)]):
                     result = self.run_cli(*command)
                     self.refused(result, str(self.ledger), fault.split(" ")[0])
                 self.assertEqual(self.ledger.read_bytes(), before)
@@ -623,7 +706,7 @@ class Faults(CliTest):
     def test_a_directory_in_place_of_the_ledger_is_refused(self):
         self.ledger.mkdir(parents=True)
         self.refused(self.run_cli("summary"), str(self.ledger))
-        self.refused(self.run_cli("add", "--question", "A?", *ASK), str(self.ledger))
+        self.refused(self.send(self.form("A?")), str(self.ledger))
 
     def test_a_schema_with_an_unknown_keyword_is_refused_not_ignored(self):
         self.use_fixture()
@@ -651,10 +734,11 @@ class Files(CliTest):
         self.assertFalse(self.ledger.parent.exists())
 
     def test_the_first_save_creates_the_directory_and_leaves_no_scratch_file(self):
-        self.add("A?")
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
-        self.assertEqual(self.data()["schemaVersion"], 7)
-        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links", "nextId", "entries"])
+        self.assertEqual(self.send(self.form("A?")).code, 0)
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()),
+                         ["decisions", "decisions.json", "decisions.md"])
+        self.assertEqual(list(self.data()), ["schemaVersion", "published", "notesPublished", "links"])
+        self.assertEqual([p.name for p in (self.ledger.parent / "decisions").iterdir()], ["D1.json"])
         self.assertTrue(self.ledger.read_bytes().endswith(b"\n"))
 
     def test_each_save_keeps_the_file_before_it_as_a_backup(self):
@@ -676,11 +760,17 @@ class Files(CliTest):
         self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json"])
 
     def test_text_that_is_not_utf8_is_refused_and_nothing_is_saved(self):
-        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "add", "--question", "A?", *ASK, "--tradeoff", b"bad \xff byte",
-                               "--ledger", str(self.ledger)], cwd=str(self.work), env=self.env(),
+        form = json.dumps(self.form("A?", tradeoff="bad BYTE")).encode().replace(b"BYTE", b"\xff byte")
+        self.refused(self.run_cli("submit", "-", stdin=form), "nothing was saved", "utf-8")
+        self.assertFalse(self.ledger.exists())
+        self.version_7()
+        before = self.ledger.read_bytes()
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), *self.on_form(("import", "--question", "A?")), "--ruling",
+                               b"bad \xff byte", "--at", "2026-12-14T09:30:00Z", "--ledger", str(self.ledger)],
+                              cwd=str(self.work), env=self.env(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
         self.refused(Result(done), "UTF-8")
-        self.assertFalse(self.ledger.exists())
+        self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_an_unwritable_output_is_refused_and_leaves_no_scratch_file(self):
         self.use_fixture()
@@ -712,7 +802,7 @@ class Files(CliTest):
 class Where(CliTest):
     def test_unknown_delivery_and_cross_repository_ledgers_do_not_bypass_the_owner_page(self):
         repo, nested = self.make_repository()
-        self.ok("add", "--question", "Ship?", *ASK, ledger=False, cwd=repo)
+        self.sent(self.form("Ship?"), ledger=False, cwd=repo)
         for command in (("publication", "--check"), ("publication", "--file"), ("card", "--unshown"),
                         ("shown", "D1", "--where", "thread")):
             self.refused(self.run_cli(*command, ledger=False, cwd=nested), "harness-discovery")
@@ -720,8 +810,8 @@ class Where(CliTest):
         (self.work / ".git").write_text("gitdir: ../repo/.git/worktrees/work\n")
         target = repo / ".nthplusio-skills/decisions.json"
         self.refused(self.run_cli("summary", "--ledger", str(target), cwd=self.work, ledger=False), "harness-discovery")
-        self.ok("add", "--question", "Next?", *ASK, "--ledger", str(target), cwd=self.work, ledger=False)
-        self.assertEqual(len(json.loads(target.read_text())["entries"]), 2)
+        self.sent(self.form("Next?"), "submit", "--ledger", str(target), cwd=self.work, ledger=False)
+        self.assertEqual(sorted(p.name for p in target.with_suffix("").iterdir()), ["D1.json", "D2.json"])
         self.assertFalse((self.work / ".nthplusio-skills").exists())
 
     def test_discovery_requires_a_destination_and_config_owns_the_only_path(self):
@@ -733,10 +823,10 @@ class Where(CliTest):
         config = directory / "config.json"
         values = {"ledger": "decisions-release.json"}
         config.write_text(json.dumps({"schema_version": 1, "sections": {"decisions": values}}))
-        self.ok("add", "--question", "Ship?", *ASK, ledger=False, cwd=nested)
+        self.sent(self.form("Ship?"), ledger=False, cwd=nested)
         self.assertTrue((directory / values["ledger"]).is_file())
-        self.refused(self.run_cli("add", "--question", "Split?", *ASK, "--ledger", ".amp/private.json",
-                                  ledger=False, cwd=repo), "shared ledger")
+        self.refused(self.send(self.form("Split?"), "submit", "--ledger", ".amp/private.json",
+                               ledger=False, cwd=repo), "shared ledger")
         self.refused(self.run_cli("publication", "--check", ledger=False, cwd=repo), "harness-discovery")
         self.refused(self.run_cli("publication", "--file", ledger=False, cwd=repo), "harness-discovery")
         discovery = directory / "discovery.json"
@@ -776,9 +866,10 @@ class Where(CliTest):
                 shutil.rmtree(self.root / "repo", ignore_errors=True)
                 repository, nested = self.make_repository(as_file=as_file)
                 for cwd in (repository, nested):
-                    self.ok("add", "--question", f"From {cwd.name}?", *ASK, ledger=False, cwd=cwd)
+                    self.sent(self.form(f"From {cwd.name}?"), ledger=False, cwd=cwd)
                 expected = repository / ".nthplusio-skills" / "decisions.json"
-                self.assertEqual([e["question"] for e in json.loads(expected.read_text())["entries"]],
+                records = sorted(expected.with_suffix("").glob("D*.json"))
+                self.assertEqual([json.loads(record.read_text())["ask"]["question"] for record in records],
                                  ["From repo?", "From deep?"])
                 self.assertFalse((nested / ".nthplusio-skills").exists())
                 (expected.parent / "config.json").write_text(json.dumps(
@@ -788,8 +879,9 @@ class Where(CliTest):
                 self.assertIn("From deep?", expected.with_suffix(".md").read_text())
 
     def test_outside_a_repository_the_default_is_refused_and_a_path_still_works(self):
-        for command in (["summary"], ["add", "--question", "A?", *ASK], ["check"]):
+        for command in (["summary"], ["check"]):
             self.refused(self.run_cli(*command, ledger=False), "Git repository", "--ledger")
+        self.refused(self.send(self.form("A?"), ledger=False), "Git repository", "--ledger")
         self.assertEqual(self.ok("summary", cwd=self.work).out, "Decisions: none open.\n")
 
     def test_the_search_for_a_repository_stops_below_the_ceiling(self):
@@ -797,7 +889,7 @@ class Where(CliTest):
         self.refused(self.run_cli("summary", ledger=False), "Git repository")
 
     def test_a_relative_ledger_path_is_relative_to_the_working_directory(self):
-        self.ok("add", "--question", "A?", *ASK, "--ledger", "here/decisions.json", ledger=False)
+        self.sent(self.form("A?"), "submit", "--ledger", "here/decisions.json", ledger=False)
         self.assertTrue((self.work / "here" / "decisions.json").exists())
         other = self.root / "other"
         other.mkdir()
@@ -812,6 +904,7 @@ class Where(CliTest):
 
 class Render(CliTest):
     def test_first_card_and_last_ruling_need_their_own_publication_receipts(self):
+        self.version_7()
         url = "https://example.test/page"
         self.ok("publication", "--document")
         self.add("Ship?")
@@ -932,7 +1025,7 @@ class Render(CliTest):
         before = self.entry("D1")["shown"]
         text = self.render()
         self.assertIn("- **Detail:** [D1 notes](https://example.test/notes)", text)  # one page holds every file
-        self.assertIn("Chosen by the lead. Detail: [D3 notes](https://example.test/notes)", text)
+        self.assertIn("Chosen by the lead. To undo: revert it. Detail: [D3 notes](https://example.test/notes)", text)
         self.assertNotIn("D2 notes", text)  # D2 has no notes file
         self.assertIn("- **Detail:** [D1 notes](https://example.test/notes)", self.ok("card", "D1").out)
         self.ok("publish-notes", "https://example.test/tree/decisions/{id}.md")  # one file per decision
@@ -997,6 +1090,7 @@ class Render(CliTest):
         self.assertNotIn("by path only", self.run_cli("render").err)
 
     def test_a_named_link_is_at_the_top_of_the_page(self):
+        self.version_7()
         self.assertEqual(self.ok("link", "Decisions 1 to 59, archive", "https://example.test/archive").out,
                          "links: Decisions 1 to 59, archive\n")
         self.assertIn("No decisions recorded.\n\nSee also: [Decisions 1 to 59, archive](https://example.test/archive).",
@@ -1037,16 +1131,16 @@ class Render(CliTest):
         self.assertNotEqual(self.ledger.read_bytes(), before)
 
     def test_the_rulings_table_gives_the_decision_whole(self):
-        long = "Is " + sentence(29, end="?")  # 30 words, the most add accepts, and more than 140 characters
+        long = "Is " + sentence(29, end="?")  # 30 words, the most a form takes, and more than 140 characters
         self.assertGreater(len(long), 140)
         self.add(long)
         self.ok("shown", "D1", "--where", "reply 1")
         self.ok("answer", "D1", "--ruling", "Yes.")
-        self.ok("import", "--question", sentence(30), "--ruling", "Yes.", "--at", "2026-12-14T09:30:00-06:00")
+        self.ok("import", "--question", sentence(30, "?"), "--ruling", "Yes.", "--at", "2026-12-14T09:30:00-06:00")
         first, second = self.rows(self.render())
         self.assertIn(f"| {long} |", first)
-        self.assertIn(f"| {sentence(30)} |", second)
-        self.assertNotIn("\u2026", first + second)
+        self.assertIn(f"| {sentence(30, '?')} |", second)
+        self.assertNotIn("…", first + second)
 
     def test_leaves_out_a_section_with_nothing_in_it_and_says_so_for_an_empty_ledger(self):
         self.add("A", kind="decided")
@@ -1097,20 +1191,22 @@ class Card(CliTest):
     """The card an agent shows its owner is built from the entry's fields, the same way every time."""
 
     def test_an_ask_reads_question_recommendation_then_what_the_owner_needs(self):
-        self.ok("add", "--question", "Backfill before Friday, or ship with new orders only?",
-                "--recommendation", "Ship Friday and backfill next week.", "--why", "Finance asked for a tax region.",
-                "--now", "Only new orders fill the column.", "--example", "Order 88231 waits a week with (b).",
-                "--option", "Backfill first. The release moves to Monday.",
-                "--option", "Ship now and backfill next week.", "--tradeoff", "A week of incomplete reports.",
-                "--block", "cut-release-branch", "--block", "build-41/final-check")
+        self.sent({"template": "approval", "question": "Backfill before Friday, or ship with new orders only?",
+                   "why": "Finance asked for a tax region.", "now": "Only new orders fill the column.",
+                   "example": "Order 88231 waits a week.",
+                   "options": [{"text": "Backfill first. The release moves to Monday."},
+                               {"text": "Ship now and backfill next week.", "recommended": {
+                                   "because": "The release stays on Friday.",
+                                   "gives_up": "A week of incomplete reports."}}],
+                   "blocks": ["cut-release-branch", "build-41/final-check"]})
         self.assertEqual(self.ok("card", "D1").out, "\n".join([
             "**D1. Backfill before Friday, or ship with new orders only?**",
             "",
-            "**Recommendation:** Ship Friday and backfill next week.",
+            "**Recommendation:** (b) Ship now and backfill next week. The release stays on Friday.",
             "",
             "- **Why it's asked:** Finance asked for a tax region.",
             "- **Now:** Only new orders fill the column.",
-            "- **Example:** Order 88231 waits a week with (b).",
+            "- **Example:** Order 88231 waits a week.",
             "- **Options:**",
             "  - (a) Backfill first. The release moves to Monday.",
             "  - (b) Ship now and backfill next week.",
@@ -1119,19 +1215,20 @@ class Card(CliTest):
         ]) + "\n")
 
     def test_an_action_only_the_owner_can_take_lists_its_steps(self):
-        self.ok("add", "--question", "Will you sign in to staging?", "--recommendation", "Sign in today.",
-                "--why", "The account needs your code.", "--now", "The test has not run.",
-                "--step", "Open the console.", "--step", "Say so here.", "--if-wait", "The cutover waits.")
+        self.add("Will you sign in to staging?", recommendation="Sign in today.", why="The account needs your code.",
+                 now="The test has not run.", steps=["Open the console.", "Say so here."],
+                 if_wait="The cutover waits.")
         card = self.ok("card", "D1").out
+        self.assertIn("**Recommendation:** Sign in today.\n", card)
         self.assertIn("- **What you do:**\n  1. Open the console.\n  2. Say so here.\n- **If you wait:** The cutover "
                       "waits.\n- **Holding up:** nothing yet\n", card)
         self.assertNotIn("Options", card)
         self.assertEqual(self.entry("D1")["options"], [])
 
     def test_a_choice_made_without_asking_is_one_line(self):
-        self.add("Workers push branches.", kind="decided", why="Chosen by the lead: one pull request per run.")
-        self.assertEqual(self.ok("card", "D1").out,
-                         "- **D1.** Workers push branches. Chosen by the lead: one pull request per run.\n")
+        self.add("Workers push branches.", kind="decided", why="One pull request per run.")
+        self.assertEqual(self.ok("card", "D1").out, "- **D1.** Workers push branches. Decided by the lead. One pull "
+                                                    "request per run. To undo: revert it.\n")
 
     def test_unshown_prints_the_asks_then_the_choices_still_to_show(self):
         self.add("A?")
@@ -1148,12 +1245,151 @@ class Card(CliTest):
     def test_card_needs_ids_or_unshown_and_writes_nothing(self):
         self.add("A?")
         before = self.ledger.read_bytes()
+        names = sorted(p.name for p in self.ledger.parent.iterdir())
         self.refused(self.run_cli("card"), "--unshown")
         self.refused(self.run_cli("card", "D1", "--unshown"), "not both")
         self.refused(self.run_cli("card", "D9"), "D9", "D1")
         self.ok("card", "D1")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), ["decisions.json", "decisions.md"])
+        self.assertEqual(sorted(p.name for p in self.ledger.parent.iterdir()), names)
+
+
+class ManyOptions(CliTest):
+    """A card holds up to 26 options, and its recommendation is one of them."""
+
+    def choice(self, count, recommend=1):
+        """A choice form of count numbered options, with the one at recommend flagged."""
+        options = [{"text": f"Choice number {index + 1}.", "then": "Done."} for index in range(count)]
+        options[recommend]["recommended"] = {"because": "It costs least."}
+        return {"template": "choice", "question": "Which one?", "why": "Two teams differ.",
+                "now": "Nothing has started.", "options": options}
+
+    def test_five_and_twelve_options_print_one_letter_each(self):
+        for count, letters in ((5, "abcde"), (12, "abcdefghijkl")):
+            with self.subTest(count=count):
+                ident = self.sent(self.choice(count, recommend=count - 1))
+                printed = self.ok("card", ident).out
+                for index, letter in enumerate(letters):
+                    self.assertIn(f"  - ({letter}) Choice number {index + 1}. Done.\n", printed)
+                self.assertEqual(self.entry(ident)["recommendation"],
+                                 f"({letters[-1]}) Choice number {count}. Done. It costs least.")
+
+    def test_the_whole_card_cap_grows_only_past_four_options(self):
+        def add(count, tradeoff):
+            # One word of question, 31 of why, 10 of now, 8 of reason: 50 before the options, which hold 20 words
+            # and then 30 each, the then being one of them.
+            options = [{"text": sentence(29 if index else 19), "then": "end."} for index in range(count)]
+            options[0]["recommended"] = {"because": sentence(8), "gives_up": sentence(tradeoff)}
+            return self.send({"template": "choice", "question": "A?", "why": sentence(31), "now": sentence(10),
+                              "options": options})
+
+        for count, cap in ((4, 170), (5, 200), (12, 410)):
+            with self.subTest(count=count):
+                self.refused(add(count, 11), f"the card is {cap + 1} words", f"holds {cap}")
+                self.assertEqual(add(count, 10).code, 0)
+
+    def test_the_recommendation_is_built_from_the_option_it_names(self):
+        self.sent(self.choice(3))
+        self.assertEqual(self.entry("D1")["recommendation"], "(b) Choice number 2. Done. It costs least.")
+        form = self.card_form("D1")
+        del form["options"][1]["recommended"]
+        form["options"][2]["recommended"] = {"because": "It is safest."}
+        self.sent(form, "edit", "D1")
+        self.assertEqual(self.entry("D1")["recommendation"], "(c) Choice number 3. Done. It is safest.")
+        form = self.card_form("D1", no_recommendation="Finance has not priced any.")
+        del form["options"][2]["recommended"]
+        self.sent(form, "edit", "D1")
+        self.assertIn("**Recommendation:** None. Finance has not priced any.\n", self.ok("card", "D1").out)
+
+    def test_a_recommendation_apart_from_the_options_is_refused_and_nothing_is_saved(self):
+        self.sent(self.choice(3))
+        before = self.ledger.read_bytes()
+        apart, two, bare = self.choice(3), self.choice(3), self.choice(3)
+        del apart["options"][1]["recommended"]
+        two["options"][2]["recommended"] = {"because": "It is safest."}
+        bare["options"][1]["recommended"] = {"gives_up": "A week."}
+        for form, needles in (
+                (dict(apart, recommended={"because": "Take the last."}), ["the choice form has no field recommended"]),
+                (dict(apart, recommendation="Take y."), ["no field recommendation", "nothing is recommended"]),
+                (two, ["options[1] and options[2] are both recommended"]),
+                (dict(self.choice(3), no_recommendation="Nobody can."), ["both recommends and gives no_recommendation"]),
+                (bare, ["options[1].recommended.because is required"])):
+            for command in (("submit",), ("edit", "D1"), ("replace", "D1")):
+                with self.subTest(needles=needles, command=command[0]):
+                    self.refused(self.send(form, *command), *needles)
+                    self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_one_refusal_names_every_fault(self):
+        self.sent(self.choice(2))
+        before = self.ledger.read_bytes()
+        flag = {"because": "r"}
+        many = {"template": "choice", "question": "A statement.", "why": sentence(41), "after": ["D9"],
+                "options": [{"text": "x", "then": "y.", "recommended": flag},
+                            {"text": sentence(30), "then": "end.", "recommended": flag}]}
+        self.refused(self.send(many, "submit", "--at", "today", "--level", "low"),
+                     "question mark", "why is 41 words", "both recommended", "options[1] is 31 words", "D9",
+                     "--at today", "--row", "now is missing")
+        one = self.card_form("D1", why=sentence(41), now=sentence(41))
+        one["options"] = one["options"][1:]
+        self.refused(self.send(one, "edit", "D1"), "why is 41 words", "now is 41 words", "two or more options")
+        blank = {"template": "action", "question": "B?", "why": "w", "now": "n", "recommended": flag,
+                 "steps": [" "], "if_wait": "x", "blocks": [5]}
+        self.refused(self.send(blank), "steps is missing", "blocks[0]")
+        self.refused(self.run_cli("edit", "D1", "--block", ""), "entries[0].blocks[0]")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_fault_only_the_save_would_find_is_named_with_the_rest(self):
+        self.add("Which one?")
+        before = self.ledger.read_bytes()
+        # "Decided by the lead." and "To undo: revert it." are 8 words around the why.
+        self.refused(self.send(self.form("Kept it.", kind="decided", why=sentence(33)), "submit", "--level", "low",
+                               "--row", "material-one", "--policy-version", "1"),
+                     "why, with by and undo, is 41 words", "requires the owner")
+        self.refused(self.send(self.form("", why=sentence(41))), "question is missing", "why is 41 words")
+        self.refused(self.send(self.card_form("D1", why=sentence(41)), "replace", "D1", "--at", "today"),
+                     "why is 41 words", "--at today")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+
+class AnswerSupersedes(CliTest):
+    """A ruling and the decisions it replaces are one save."""
+
+    def ruled(self, question, *flags):
+        ident = self.add(question)
+        self.ok("shown", ident, "--where", "reply")
+        self.ok("answer", ident, "--ruling", "yes", *flags)
+        return ident
+
+    def test_one_command_records_the_ruling_and_what_it_replaces(self):
+        self.ruled("One?")
+        self.add("A choice", kind="decided")
+        self.add("Three?")
+        self.ok("shown", "D3", "--where", "reply")
+        self.assertEqual(self.ok("answer", "D3", "--ruling", "no", "--supersedes", "D1", "--supersedes", "d2").out,
+                         "D3 answered; superseded D1, D2\n")
+        self.assertEqual([self.entry(i)["supersededBy"]["by"] for i in ("D1", "D2")], ["D3", "D3"])
+        self.assertEqual([self.entry(i)["status"] for i in ("D1", "D2", "D3")], ["answered", "superseded", "answered"])
+        self.assertEqual(self.entry("D1")["supersededBy"]["at"], self.entry("D3")["ruling"]["at"])
+
+    def test_it_refuses_wherever_supersede_does_and_saves_nothing(self):
+        self.ruled("In force?")  # D1
+        self.ruled("Replaced already?")  # D2
+        self.ruled("Its successor?", "--supersedes", "D2")  # D3
+        self.add("Still open?")  # D4
+        self.ruled("Owes work?")  # D5
+        self.ok("consequence", "D5", "--kind", "work", "--what", "Change the form.", "--task", "one/form")
+        self.ruled("Ruled later?", "--at", "2999-01-01T00:00:00Z")  # D6
+        self.add("The new one?")  # D7
+        self.ok("shown", "D7", "--where", "reply")
+        before = self.ledger.read_bytes()
+        for old, needle in (("D7", "cannot supersede itself"), ("D4", "only a decision in force"),
+                            ("D2", "superseded by D3"), ("D5", "still owes D5.1"), ("D6", "not the later ruling"),
+                            ("D99", "no entry")):
+            with self.subTest(old=old):
+                result = self.run_cli("answer", "D7", "--source", "owner", "--where", "message", "--ruling", "no",
+                                      "--supersedes", "D1", "--supersedes", old)
+                self.refused(result, "nothing was saved", needle)
+                self.assertEqual(self.ledger.read_bytes(), before)
 
 
 def sentence(count, end="."):
@@ -1163,110 +1399,126 @@ def sentence(count, end="."):
 class Limits(CliTest):
     """A card holds what the owner needs in order to choose; the script refuses more and names the notes file."""
 
-    CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "if-wait": 40}
+    CAPS = {"question": 30, "recommendation": 35, "why": 40, "now": 40, "example": 60, "tradeoff": 40, "if_wait": 40}
+    CALLED = {"recommendation": "because", "tradeoff": "gives_up"}  # where a form's field has another name
 
-    def flags(self, **changed):
-        fields = {"question": "A?", "recommendation": "Take the first.", "why": "The owner asked.", "now": "Not begun."}
-        fields.update(changed)
-        out = []
-        for name, value in fields.items():
-            out += ["--" + name, value]
-        return out + (["--step", "Sign in."] if "if-wait" in changed else ["--option", "first", "--option", "second"])
+    def capped(self, name, text):
+        fields = {"question": "A?", "why": "The owner asked.", "now": "Not begun."}
+        if name in ("recommendation", "if_wait"):  # only a card with steps takes a free-text recommendation
+            fields["steps"] = ["Sign in."]
+        fields[name] = text
+        return self.form(**fields)
+
+    def options(self, *texts):
+        """A choice form with these options, the first recommended."""
+        options = [{"text": text, "then": "Done."} for text in texts]
+        if options:
+            options[0]["recommended"] = {"because": "r"}
+        return {"template": "choice", "question": "A?", "why": "w", "now": "n", "options": options}
 
     def test_each_field_takes_its_cap_and_not_a_word_more(self):
         for name, cap in self.CAPS.items():
             with self.subTest(field=name):
                 self.fresh("cap-" + name)
                 end = "?" if name == "question" else "."
-                self.refused(self.run_cli("add", *self.flags(**{name: sentence(cap + 1, end)})),
-                             f"--{name} is {cap + 1} words", f"gives it {cap}", "decisions.py notes")
+                self.refused(self.send(self.capped(name, sentence(cap + 1, end))),
+                             f"{self.CALLED.get(name, name)} is {cap + 1} words", f"gives it {cap}",
+                             "decisions.py notes")
                 self.assertFalse(self.ledger.exists())
-                self.assertEqual(self.ok("add", *self.flags(**{name: sentence(cap, end)})).out, "D1\n")
+                self.assertEqual(self.sent(self.capped(name, sentence(cap, end))), "D1")
 
     def test_options_and_steps_are_few_and_short(self):
-        base = ["add", "--question", "A?", "--recommendation", "r", "--why", "w", "--now", "n"]
-        five = [flag for index in range(5) for flag in ("--option", f"choice {index}")]
-        self.refused(self.run_cli(*base, *five), "5 --option", "holds 4")
-        self.refused(self.run_cli(*base, "--option", "short", "--option", sentence(31)), "--option 2 is 31 words", "30")
-        self.refused(self.run_cli(*base, "--step", sentence(41)), "--step 1 is 41 words", "40")
-        six = [flag for index in range(6) for flag in ("--step", f"step {index}")]
-        self.refused(self.run_cli(*base, *six), "6 --step", "holds 5")
+        many = [f"choice {index}" for index in range(27)]
+        self.refused(self.send(self.options(*many)), "27 options were passed", "holds 26")
+        self.refused(self.send(self.form("A?", options=["short", sentence(31)])), "options[1] is 31 words", "30")
+        self.refused(self.send(self.form("A?", steps=[sentence(41)])), "steps[0] is 41 words", "40")
+        six = [f"step {index}" for index in range(6)]
+        self.refused(self.send(self.form("A?", steps=six)), "6 steps were passed", "holds 5")
         self.assertFalse(self.ledger.exists())
-        self.ok(*base, *five[:8])
-        self.ok(*base, "--option", "short", "--option", sentence(30))
+        self.sent(self.options(*many[:26]))
+        self.sent(self.form("A?", options=["short", sentence(30)]))
 
     def test_the_whole_card_has_a_cap_and_an_example_raises_it(self):
-        # The question is 1 word; with 35 + 40 + 40 + 40 and two options of 7, the card is 170 words.
-        fields = self.flags(recommendation=sentence(35), why=sentence(40), now=sentence(40), tradeoff=sentence(40))[:-4]
-        at_cap = ["--option", sentence(7), "--option", sentence(7)]
-        over = ["--option", sentence(7), "--option", sentence(8)]
-        self.refused(self.run_cli("add", *fields, *over), "the card is 171 words", "holds 170", "decisions.py notes")
-        self.ok("add", *fields, *at_cap)
-        self.ok("add", *fields, *at_cap, "--example", sentence(40))  # 210 with an example
-        self.refused(self.run_cli("add", *fields, *over, "--example", sentence(40)), "211 words", "holds 210")
+        # The question is 1 word; with 25 + 40 + 40 + 40 and options of 7 and 17, the card is 170 words. The
+        # recommended option's 7 words are counted once, not again in the recommendation.
+        def card(second, **more):
+            return self.form("A?", options=[sentence(7), sentence(second)], because=sentence(25), why=sentence(40),
+                             now=sentence(40), tradeoff=sentence(40), **more)
+
+        self.refused(self.send(card(18)), "the card is 171 words", "holds 170", "decisions.py notes")
+        self.sent(card(17))
+        self.sent(card(17, example=sentence(40)))  # 210 with an example
+        self.refused(self.send(card(18, example=sentence(40))), "211 words", "holds 210")
 
     def test_an_ask_needs_what_the_owner_rules_from(self):
-        whole = dict(zip(("question", "recommendation", "why", "now"), ("A?", "r", "w", "n")))
-        for missing in ("recommendation", "why", "now"):
+        def whole():
+            return self.form("A?", why="w", now="n", options=["a", "b"], because="r")
+
+        flag = whole()
+        del flag["options"][0]["recommended"]
+        self.refused(self.send(flag), "nothing is recommended")
+        for missing in ("why", "now"):
             with self.subTest(missing=missing):
-                flags = [flag for name, value in whole.items() if name != missing for flag in ("--" + name, value)]
-                self.refused(self.run_cli("add", *flags, "--option", "a", "--option", "b"), f"an ask needs --{missing}")
-        base = [flag for name, value in whole.items() for flag in ("--" + name, value)]
-        self.refused(self.run_cli("add", *base), "at least two --option", "--step")
-        self.refused(self.run_cli("add", *base, "--option", "only one"), "at least two --option")
-        self.refused(self.run_cli("add", *base, "--option", "a", "--option", "b", "--step", "s"), "not both")
-        self.refused(self.run_cli("add", *base, "--option", "a", "--option", "b", "--if-wait", "x"), "--if-wait")
-        self.refused(self.run_cli("add", *base, "--option", "(a) first", "--option", "(b) second"), "without its letter")
-        self.refused(self.run_cli("add", *base[2:], "--question", "A statement.", "--option", "a", "--option", "b"),
-                     "question mark")
+                self.refused(self.send(dict(whole(), **{missing: ""})), f"{missing} is missing")
+        base = {"template": "choice", "question": "A?", "why": "w", "now": "n", "no_recommendation": "r"}
+        only = {"text": "only one", "then": "Done."}
+        self.refused(self.send(base), "two or more options", "has 0")
+        self.refused(self.send(dict(base, options=[only])), "two or more options", "has 1")
+        self.refused(self.send(dict(base, template="approval", options=[only])), "two or more options", "has 1")
+        self.refused(self.send(dict(base, template="action", if_wait="x")), "steps is missing")
+        self.refused(self.send(dict(whole(), steps=["s"])), "no field steps")
+        self.refused(self.send(dict(whole(), if_wait="x")), "no field if_wait")
+        self.refused(self.send(self.form("A?", options=["(a) first", "(b) second"])), "names an option by its letter")
+        self.refused(self.send(self.form("A statement.")), "question mark")
         self.assertFalse(self.ledger.exists())
 
     def test_a_choice_made_without_asking_takes_the_choice_and_why(self):
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A."), "--why")
-        for flag in ("--recommendation", "--now", "--example", "--tradeoff", "--option", "--step"):
-            with self.subTest(flag=flag):
-                self.refused(self.run_cli("add", "--kind", "decided", "--question", "A.", *WHY, flag, "x"), flag,
-                             "as an ask")
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "A.", "--why", sentence(41)), "41 words")
+        self.refused(self.send(self.form("A.", kind="decided", why="")), "why is missing")
+        for field, value in (("recommendation", "x"), ("now", "x"), ("example", "x"), ("tradeoff", "x"),
+                             ("options", [{"text": "x"}]), ("steps", ["x"])):
+            with self.subTest(field=field):
+                self.refused(self.send({**self.form("A.", kind="decided"), field: value}),
+                             f"the decided form has no field {field}")
+        self.refused(self.send(self.form("A.", kind="decided", why=sentence(41))), "49 words")
         self.assertFalse(self.ledger.exists())
-
-    def test_a_card_passed_whole_is_refused_and_sent_to_the_fields_and_the_notes_file(self):
-        self.refused(self.run_cli("add", "--question", "A?", "--card", "everything at once"), "no longer takes a card",
-                     "--why", "decisions.py notes")
-        self.refused(self.run_cli("add", "--question", "A?", "--card-file", "-", stdin=b"x"), "no longer takes a card")
-        self.add("A?")
-        self.refused(self.run_cli("edit", "D1", "--card", "everything at once"), "no longer takes a card")
 
     def test_an_edit_past_a_cap_changes_nothing(self):
         self.add("A?")
         before = self.ledger.read_bytes()
-        self.refused(self.run_cli("edit", "D1", "--why", sentence(41)), "nothing was changed", "--why is 41 words")
-        self.refused(self.run_cli("edit", "D1", "--option", "only one"), "at least two --option")
+        self.refused(self.send(self.card_form("D1", why=sentence(41)), "edit", "D1"), "nothing was saved",
+                     "why is 41 words")
+        one = self.card_form("D1")
+        one["options"] = one["options"][:1]
+        self.refused(self.send(one, "edit", "D1"), "two or more options")
         self.assertEqual(self.ledger.read_bytes(), before)
 
-
-    def test_check_names_a_card_edited_by_hand_past_what_add_accepts(self):
+    def test_check_names_a_card_edited_by_hand_past_what_a_form_accepts(self):
         self.add("A?")
         self.add("Workers push branches", kind="decided", why="Chosen by the lead.")
         self.assertEqual(len(self.ok("check").out.splitlines()), 1)
-        self.assertIn("- **D2.** Workers push branches. Chosen by the lead.", self.ok("card", "D2").out)
+        self.assertIn("- **D2.** Workers push branches. Decided by the lead. Chosen by the lead.",
+                      self.ok("card", "D2").out)
         data = self.data()
         data["entries"][0]["why"] = sentence(41)
         self.write_ledger(data)
-        out = self.ok("check").out.splitlines()  # the ledger still loads: only add and edit judge a card
+        out = self.ok("check").out.splitlines()  # the ledger still loads: only a form judges a card
         self.assertEqual(len(out), 2)
-        for part in ("note: D1 holds a card add would refuse", "--why is 41 words", "edit"):
+        for part in ("note: D1 holds a card a form would refuse", "why is 41 words", "edit"):
             self.assertIn(part, out[1])
         self.ok("summary")
 
 
 class Import(CliTest):
-    """A decision closed before the ledger held it, as on a page kept by hand, goes in as one row."""
+    """A decision closed before the ledger held it, as on a page kept by hand, goes in from a form."""
 
     AT = "2026-12-14T09:30:00-06:00"
 
+    def setUp(self):
+        super().setUp()
+        self.version_7()  # test_forms.py covers a version 8 ledger
+
     def test_a_ruled_decision_goes_in_closed_under_the_number_the_owner_knows(self):
-        self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons.",
+        self.assertEqual(self.ok("import", "--id", "d19", "--question", "Phase 2 keeps single row actions as buttons?",
                                  "--ruling", "D19a", "--at", self.AT, "--where", "message 40").out, "D19\n")
         entry = self.entry("D19")
         self.assertEqual((entry["kind"], entry["status"], entry["legacy"], entry["shown"], entry["added"]),
@@ -1274,10 +1526,10 @@ class Import(CliTest):
         self.assertEqual(entry["ruling"], {"text": "D19a", "at": self.AT, "where": "message 40"})
         self.assertEqual(self.data()["nextId"], 20)
         self.assertEqual(self.add("Next?"), "D20")  # a new decision is numbered on from the imported one
-        self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one.", "--ruling", "Yes.",
+        self.assertEqual(self.ok("import", "--id", "D7", "--question", "An older one?", "--ruling", "Yes.",
                                  "--at", self.AT).out, "D7\n")
         self.assertEqual(self.data()["nextId"], 21)  # an id below the highest moves nothing
-        self.assertEqual(self.ok("import", "--question", "No number given.", "--ruling-file", "-", "--at", self.AT,
+        self.assertEqual(self.ok("import", "--question", "No number given?", "--ruling-file", "-", "--at", self.AT,
                                  stdin=b"Do it.\n").out, "D21\n")
         self.assertEqual(self.entry("D21")["ruling"]["text"], "Do it.\n")
 
@@ -1291,36 +1543,36 @@ class Import(CliTest):
         self.assertEqual((d2["kind"], d2["status"], d2["ruling"]["text"]), ("decided", "vetoed", "No, run them."))
 
     def test_an_imported_decision_waits_on_nobody_and_is_one_row_of_the_page(self):
-        self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons.", "--ruling",
+        self.ok("import", "--id", "D19", "--question", "Phase 2 keeps single row actions as buttons?", "--ruling",
                 "D19a", "--at", self.AT)
         self.assertEqual(self.summary(), "Decisions: none open.")
         self.assertEqual(len(self.ok("check").out.splitlines()), 1)  # no field of a card is asked of it
         self.assertEqual(self.ok("card", "--unshown").out, "nothing is waiting to be shown\n")
         page = Path(self.ok("render").out.strip()).read_text(encoding="utf-8")
-        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons. | Answered: \u201cD19a\u201d | "
+        self.assertIn("| D19 | Phase 2 keeps single row actions as buttons? | Answered: \u201cD19a\u201d | "
                       "2026-12-14 |", page)
         self.assertNotIn("Waiting on you", page)
         self.refused(self.run_cli("answer", "D19", "--ruling", "Again."), "answered once")
         self.assertTrue(Path(self.ok("notes", "D19").out.strip()).is_file())  # its old card and evidence go here
 
     def test_import_refuses_what_it_cannot_record_as_closed(self):
-        self.ok("import", "--id", "D19", "--question", "One.", "--ruling", "Yes.", "--at", self.AT)
+        self.ok("import", "--id", "D19", "--question", "One?", "--ruling", "Yes.", "--at", self.AT)
         before = self.ledger.read_bytes()
-        q = ["import", "--question", "Two."]
+        q = ["import", "--question", "Two?"]
         for args, needles in (
-                (q + ["--ruling", "Yes."], ["--at", "add"]),
+                (q + ["--ruling", "Yes."], ["--at", "submit"]),
                 (q + ["--at", self.AT], ["--ruling", "--withdrawn"]),
                 (q + ["--ruling", "Yes.", "--withdrawn", "Dropped.", "--at", self.AT], ["not both"]),
-                (q + ["--kind", "decided", "--withdrawn", "Dropped.", "--at", self.AT], ["veto", "add --kind decided"]),
+                (q + ["--kind", "decided", "--withdrawn", "Dropped.", "--at", self.AT], ["veto", "decided form"]),
                 (q + ["--ruling", "Yes.", "--at", self.AT, "--id", "D19"], ["D19 is already in the ledger", "D20"]),
                 (q + ["--ruling", "Yes.", "--at", self.AT, "--id", "19"], ["not an id", "D19"]),
                 (q + ["--ruling", "  ", "--at", self.AT], ["owner's own words"]),
                 (q + ["--withdrawn", " ", "--at", self.AT], ["reason"]),
                 (q + ["--ruling", "Yes.", "--at", "yesterday"], ["offset"]),
-                (["import", "--question", sentence(31), "--ruling", "Yes.", "--at", self.AT],
-                 ["--question is 31 words", "notes"])):
+                (["import", "--question", sentence(31, "?"), "--ruling", "Yes.", "--at", self.AT],
+                 ["question is 31 words", "notes"])):
             with self.subTest(args=args):
-                self.refused(self.run_cli(*args), *needles)
+                self.refused(self.run_cli(*self.on_form(args)), *needles)
         self.assertEqual(self.ledger.read_bytes(), before)
 
 
@@ -1362,13 +1614,13 @@ class Determination(CliTest):
                 (["--level", "extreme", "--row", "minor-one", "--policy-version", "1"], ["determination.level"]),
                 (["--level", "low", "--row", "minor-one", "--policy-version", "0"], ["determination.policyVersion"])):
             with self.subTest(flags=flags):
-                self.refused(self.run_cli("add", "--question", "B?", *ASK, *flags), *needles)
+                self.refused(self.send(self.form("B?"), "submit", *flags), *needles)
                 self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_lead_cannot_record_an_owner_only_choice(self):
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "Change the outcome",
-                                  "--why", "Faster", "--level", "high", "--row", "irreversible",
-                                  "--policy-version", "1"), "requires the owner")
+        self.refused(self.send(self.form("Change the outcome", kind="decided", why="Faster"), "submit",
+                               "--level", "high", "--row", "irreversible", "--policy-version", "1"),
+                     "requires the owner")
 
     def test_a_hand_edit_that_gives_an_ask_to_the_lead_is_refused(self):
         self.routed("Which date wins?", "ask", "low", "minor-one", ["C1"])
@@ -1535,12 +1787,12 @@ class Priority(CliTest):
         return next(line for line in self.ok("card", ident).out.splitlines() if line.startswith("- **Priority:**"))
 
     def test_without_a_run_more_blocks_come_first_then_the_oldest_then_the_lowest_id(self):
-        at = ("--at", "2026-12-14T09:00:00+00:00")
-        self.ok("add", "--question", "A?", *ASK, "--at", "2026-12-15T09:00:00+00:00")  # D1 blocks nothing
-        self.ok("add", "--question", "B?", *ASK, "--block", "docs", *at)  # D2
-        self.ok("add", "--question", "C?", *ASK, "--block", "lint", "--block", "release", "--block", "lint", *at)  # D3
-        self.ok("add", "--question", "D?", *ASK, "--block", "report", *at)  # D4: as old as D2, with a higher id
-        self.ok("add", "--question", "E?", *ASK, "--at", "2026-12-13T09:00:00+00:00")  # D5: the oldest, blocks nothing
+        at = "2026-12-14T09:00:00+00:00"
+        self.add("A?", at="2026-12-15T09:00:00+00:00")  # D1 blocks nothing
+        self.add("B?", blocks=["docs"], at=at)  # D2
+        self.add("C?", blocks=["lint", "release", "lint"], at=at)  # D3
+        self.add("D?", blocks=["report"], at=at)  # D4: as old as D2, with a higher id
+        self.add("E?", at="2026-12-13T09:00:00+00:00")  # D5: the oldest, blocks nothing
         self.assertEqual(self.order(), ["D3", "D2", "D4", "D5", "D1"])
         self.assertEqual(self.priority("D3"), "- **Priority:** 1 of 5. Holds up 2 things.")  # lint counts once
         self.assertEqual(self.priority("D2"), "- **Priority:** 2 of 5. Holds up 1 thing.")
@@ -1653,12 +1905,12 @@ class Priority(CliTest):
         for ident, said in (("D1", "names the ask itself"), ("D9", "names no entry"), ("D3", "is standing"),
                             ("D4", "is answered")):
             self.refused(self.run_cli("edit", "D1", "--after", ident), f"--after {ident}", said)
-        self.refused(self.run_cli("add", "--question", "E?", *ASK, "--after", "D9"), "nothing was added", "--after D9")
-        self.refused(self.run_cli("add", "--kind", "decided", "--question", "F", *WHY, "--after", "D1"),
-                     "takes no --after")
+        self.refused(self.send(self.form("E?", after=["D9"])), "nothing was saved", "after D9 names no entry")
+        self.refused(self.send(self.form("F", kind="decided", after=["D1"])), "the decided form has no field after")
+        self.refused(self.run_cli("edit", "D3", "--after", "D1"), "takes no --after")
         self.refused(self.run_cli("edit", "D1", "--after", "D2", "--no-after"), "--after or --no-after")
         self.ok("edit", "D2", "--after", "D1")
-        self.assertEqual(self.ok("add", "--question", "G?", *ASK, "--after", "D2").out, "D5\n")
+        self.assertEqual(self.add("G?", after=["D2"]), "D5")
         self.refused(self.run_cli("edit", "D1", "--after", "D5"), "would make a circle", "D5 already waits on D1")
         self.assertEqual([self.entry(ident)["after"] for ident in ("D1", "D2", "D5")], [[], ["D1"], ["D2"]])
         self.assertEqual([line.split()[0] for line in self.ok("list", "--status", "open").out.splitlines()],
@@ -1757,7 +2009,7 @@ class EarlierShape(CliTest):
         self.ok("publish", "https://example.test/d", "--revision", json.loads(self.ok("publication").out)["revision"])
         self.assertIn(f"- **D5.** Name the file decisions.json. {d5['why']}", self.ok("card", "D5").out)
 
-    def test_an_earlier_ask_is_answered_as_it_stands_and_an_edit_to_its_card_passes_every_field(self):
+    def test_an_earlier_ask_is_answered_as_it_stands_and_a_form_for_its_card_fills_every_field(self):
         self.use_version_1()
         self.assertEqual(self.run_cli("edit", "D1", "--block", "open-pr").code, 0)  # what it blocks is not its card
         self.assertTrue(self.entry("D1")["legacy"])
@@ -1769,11 +2021,15 @@ class EarlierShape(CliTest):
         self.assertEqual(shown.err.count("\n"), 1)  # the card of an earlier ask lacks what the owner chooses from
         for part in ("note: D1 was recorded before cards had fields", "incomplete", "edit"):
             self.assertIn(part, shown.err)
+        read = self.run_cli("new", "--from", "D1")
+        self.assertIn('note: D1 recommends "Target main."', read.err)  # no field can hold it, so it is asked again
+        form = json.loads(read.out)
+        form["options"][0]["recommended"] = {"because": "It is the default."}
         before = self.ledger.read_bytes()
-        self.refused(self.run_cli("edit", "D1", "--tradeoff", "A cost."), "replace D1")
-        self.refused(self.run_cli("replace", "D1", "--tradeoff", "A cost."), "recorded before cards had fields", "--why")
+        self.refused(self.send(form, "edit", "D1"), "replace D1")
+        self.refused(self.send(form, "replace", "D1"), "why is missing", "now is missing")
         self.assertEqual(self.ledger.read_bytes(), before)
-        self.ok("replace", "D1", "--why", "Two branches are active.", "--now", "No pull request is open.")
+        self.sent(dict(form, why="Two branches are active.", now="No pull request is open."), "replace", "D1")
         new = self.entry("D7")
         self.assertEqual((new["legacy"], new["shown"], new["options"]), (False, None, ["main", "release"]))
         self.assertIn("- **Why it's asked:** Two branches are active.", self.ok("card", "D7").out)  # and no note
@@ -1827,7 +2083,7 @@ class Importing(unittest.TestCase):
 
     def test_uses_only_the_standard_library_and_syntax_python_3_9_reads(self):
         tree = ast.parse(SCRIPT.read_text(encoding="utf-8"), feature_version=(3, 9))
-        fallback = {"__future__", "argparse", "datetime", "functools", "hashlib", "importlib", "json", "os", "pathlib", "re", "shutil", "stat", "sys"}
+        fallback = {"__future__", "argparse", "datetime", "functools", "hashlib", "importlib", "json", "os", "pathlib", "re", "shlex", "shutil", "stat", "sys"}
         known = getattr(sys, "stdlib_module_names", fallback)
         used = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         used |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
@@ -1935,7 +2191,7 @@ class ShowAndAnswer(CliTest):
         before = self.ledger.read_bytes()
         for where in ([], ["--where", "  "]):
             with self.subTest(where=where):
-                self.refused(self.run_cli("shown", "D1", *where), "--where", "thread")
+                self.refused(self.run_cli("shown", "D1", *where), "--where", "conversation")
                 self.refused(self.run_cli("shown", "--all", *where), "--where")
         self.assertEqual(self.ledger.read_bytes(), before)
 
@@ -1975,7 +2231,7 @@ class ShowAndAnswer(CliTest):
         self.refused(self.run_cli("answer", "D1", "--ruling", "yes"), "D1", "not recorded as shown", "shown D1")
         self.assertEqual(self.ledger.read_bytes(), before)
         self.ok("shown", "D1", "--where", "reply 1")
-        self.ok("replace", "D1", "--question", "A, reworded?")  # the owner has not seen the changed card
+        self.sent(self.card_form("D1", question="A, reworded?"), "replace", "D1")  # the changed card is not yet seen
         self.refused(self.run_cli("answer", "D2", "--ruling", "yes"), "D2", "shown")
         self.ok("shown", "D2", "--where", "reply 2")
         self.ok("answer", "D2", "--ruling", "yes")
@@ -1998,7 +2254,7 @@ class ShowAndAnswer(CliTest):
         before = self.ledger.read_bytes()
         self.refused(self.run_cli("answer", "D1", "--ruling", "yes", "--source", "owner", "--where", "message 4"),
                      "unconfirmed", "shown D1 --where", "card D1")
-        self.refused(self.run_cli("edit", "D1", "--question", "A, reworded?"), "replace D1")
+        self.refused(self.send(self.card_form("D1", question="A, reworded?"), "edit", "D1"), "replace D1")
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertEqual(self.ok("shown", "--all", "--where", "reply 1").out, "marked shown: D3\n")
         self.ok("shown", "D1", "--where", "reply 2")
@@ -2042,9 +2298,10 @@ class ShowAndAnswer(CliTest):
         help_text = self.ok("--help", ledger=False).out
         self.assertIn("no arguments", help_text)
         result = self.ok(ledger=False)
-        for command in ("add", "import", "card", "notes", "shown", "answer", "veto", "withdraw", "edit", "publish",
-                        "publish-notes", "link", "render", "list", "check", "summary"):
+        for command in ("new", "submit", "import", "card", "notes", "shown", "answer", "veto", "withdraw", "edit",
+                        "replace", "publish", "publish-notes", "link", "render", "list", "check", "summary"):
             self.assertIn(f"decisions.py {command} ", result.out)
+        self.assertNotIn("decisions.py add ", result.out)
         self.assertIn("--not-shown-in", result.out)
 
 
@@ -2092,7 +2349,7 @@ class Text(unittest.TestCase):
         self.assertRegex(page[0], r"[Nn]ever write or edit that page")
         self.assertIn("`import`", body)
         reference = self.text("references/ledger.md")
-        self.assertIn("- `import --question TEXT", reference)
+        self.assertIn("- `import FILE", reference)
         self.assertRegex(reference, r"`publish \(URL \| --clear\)`[^\n]*never edit")
 
     def test_the_reference_states_the_caps_the_script_enforces(self):
@@ -2102,9 +2359,15 @@ class Text(unittest.TestCase):
         sys.dont_write_bytecode = True
         spec.loader.exec_module(module)
         for name, cap in module.CAPS.items():
-            self.assertIn(f"- `{module.FLAGS[name]}`: {cap}\n", body, name)
-        for name, (most, cap) in module.ITEM_CAPS.items():
-            self.assertIn(f"- `{module.FLAGS[name]}`: {cap} each, at most {most}\n", body, name)
+            called = module.FIELD_NAMES.get(name, name)
+            # a line names the field, alone or in a list of fields that share a cap
+            line = (rf"- the recommendation\b[^\n]*: {cap}" if name == "recommendation" else
+                    rf"- (`\w+`, )*`{called}`(, `\w+`)*: {cap}")
+            self.assertRegex(body, re.compile(f"^{line}$", re.M), name)
+        self.assertRegex(body, re.compile(rf"^- an option's `because`: {module.REASON_CAP}$", re.M))
+        (options, option_cap), (steps, step_cap) = module.ITEM_CAPS["options"], module.ITEM_CAPS["steps"]
+        self.assertRegex(body, re.compile(rf"^- an option\b[^\n]*: {option_cap}, at most {options}\b", re.M))
+        self.assertRegex(body, re.compile(rf"^- a step: {step_cap}, at most {steps}$", re.M))
         self.assertIn(f"{module.CARD_CAP} words", body)
         self.assertIn(f"{module.CARD_CAP_WITH_EXAMPLE} with an example", body)
 
@@ -2258,7 +2521,8 @@ class FollowUps(CliTest):
                       page)
         self.refused(self.run_cli("veto", "D1", "--ruling", "No."), "superseded by D2")
         self.refused(self.run_cli("supersede", "D1", "--by", "D2"), "only a decision in force")
-        self.refused(self.run_cli("edit", "D1", "--why", "Changed"), "superseded")
+        changed = self.form("Name the file decisions.json.", kind="decided", why="Changed")
+        self.refused(self.send(changed, "edit", "D1"), "superseded")
 
     def test_only_a_later_ruling_supersedes(self):
         self.ruled("Early?", blocks=(), at="2026-12-10T09:00:00-06:00")  # D1
@@ -2296,7 +2560,7 @@ class FollowUps(CliTest):
         self.add("Withdrawn?")  # D2
         self.ok("withdraw", "D2", "--reason", "moot")
         self.add("Reworded?")  # D3, replaced by D4 before any ruling
-        self.ok("replace", "D3", "--question", "Clearer?")
+        self.sent(self.card_form("D3", question="Clearer?"), "replace", "D3")
         for question in ("Stands.", "Vetoed.", "Overtaken."):  # D5 to D7
             self.add(question, kind="decided", at="2026-12-14T10:00:00-06:00")
         self.ok("veto", "D6", "--ruling", "No.")
@@ -2357,7 +2621,8 @@ class FollowUps(CliTest):
         self.assertEqual(self.ledger.with_name("decisions.json.bak").read_bytes(), before)
 
     def test_import_records_a_closed_decision_as_ruled_before_follow_ups(self):
-        self.ok("import", "--question", "Use the shorter name.", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
+        self.version_7()
+        self.ok("import", "--question", "Use the shorter name?", "--ruling", "Yes.", "--at", "2026-11-02T09:00:00-06:00",
                 "--id", "D19")
         self.assertIsNone(self.entry("D19")["consequences"])
         self.assertEqual(self.summary(), "Decisions: none open.")
@@ -2407,6 +2672,16 @@ class FollowUps(CliTest):
         self.assertIn("- **D3.1** implemented, awaiting proof. Migrate the data. Tracked in `demo/migrate`. "
                       "Implemented 2026-12-16: PR 22 merged to main. From D3, ruled 2026-12-14.", page)
         self.assertLess(page.index("## Still owed"), page.index("## Rulings"))
+
+
+class SharedWords(unittest.TestCase):
+    def test_the_shared_text_calls_a_conversation_by_the_packs_term(self):
+        """A "thread" is what one harness calls a conversation; its own reference may say so."""
+        for name in ("SKILL.md", "references/ledger.md"):
+            with self.subTest(name):
+                found = [line for line in (SKILL / name).read_text().splitlines() if re.search(r"\bthreads?\b", line, re.I)
+                         and "https://example.com/threads/" not in line]
+                self.assertEqual(found, [])
 
 
 class SharedCopies(unittest.TestCase):

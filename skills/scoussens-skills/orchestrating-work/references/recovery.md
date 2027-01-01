@@ -16,7 +16,7 @@ Read this when you set up a lead's storage, come back with an empty context, los
 
 Each run names its goal and each goal names its lead. New goals also list their contributing runs. Joining a goal records the membership and parent link together, including existing links for older goals. If a contributor disappears, restore its records before delivery. `leads`, `goals`, `journal` and `migrations` are reserved, so no run workspace may use those names.
 
-A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours.
+A new run starts a new goal. Pass `--goal <id>` to `init` when the run continues an open goal of yours. It gets at most what the goal's [S4 answer](kickoff.md) allows.
 
 ## Every write survives a crash
 
@@ -92,7 +92,7 @@ Without a store, recovery is local-only: losing the workspace loses the role. `n
 
 Configure `ORCHESTRATE_STORE` on the receiving host and in the hook environment, outside the workspace. A one-time `--store` cannot tell a replacement host where to look. Without that setting or an independently supplied locator, automatic recovery after total loss is unavailable. If local history conflicts with the checkpoint, restore into an empty root before reconciling. Never merge the two by file age.
 
-To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. The folder must be one the owner approved, on a disk that outlives the workspace. In Amp, `.amp/in/orb-backup/` survives a replaced orb. Every recorder write then checkpoints the lead's records to `<store>/checkpoints/<lead>/<generation>.json`. Once the checkpoint reads back intact, `run.py` advances `<store>/locators/<lead>.json`, which names the generation, the checkpoint and its digest. The store keeps the three newest checkpoints. A checkpoint holds:
+To use a store, pass `--store <folder>` to `init` or set `ORCHESTRATE_STORE`. The folder is your choice, on a disk that outlives the workspace. Your adapter may name one. Every recorder write then checkpoints the lead's records to `<store>/checkpoints/<lead>/<generation>.json`. Once the checkpoint reads back intact, `run.py` advances `<store>/locators/<lead>.json`, which names the generation, the checkpoint and its digest. The store keeps the three newest checkpoints. A checkpoint holds:
 
 | Saved | From |
 | --- | --- |

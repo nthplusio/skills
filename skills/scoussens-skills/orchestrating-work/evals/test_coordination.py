@@ -8,7 +8,7 @@ import unittest
 
 from test_acceptance import GoalRuns, WORKER
 from test_continuation import Checkpoint, later
-from test_run import AMP_LIKE, FIELDS, SCRIPT, task
+from test_run import AMP_LIKE, SCRIPT, asked, task
 
 sys.path.insert(0, str(SCRIPT.parent))
 import coordination  # noqa: E402
@@ -20,9 +20,10 @@ class WakePolicy(unittest.TestCase):
         manual = {"uncollected-command", "ledger-fault", "quality-fault", "queue-fault", "member-fault"}
         eligible = {"freeze", "add-checks", "restore-checks", "observe", "effect", "classify", "reconcile",
                     "reservation", "resend", "lead-task", "stalled-worker", "unverified-worker", "uninspected-worker",
-                    "stale-worker", "unverified-wake", "plan-fix", "follow-up", "retained-capacity", "close-worker",
+                    "stale-worker", "unverified-wake", "plan-fix", "follow-up", "ruling-follow-up", "link-ruling", "stale-citation", "retained-capacity", "close-worker",
                     "ask-closure", "integrate", "locate", "launch", "reuse", "plan", "reassess", "review-decisions", "present",
-                    "evidence", "report", "diagnose", "finding", "legacy-review", "intake", "directive"}
+                    "evidence", "report", "diagnose", "finding", "legacy-review", "intake", "directive",
+                    "confirm-reading"}
         self.assertEqual(set(coordination.WAKES), manual | eligible | {"publication"})
         scope = {"run": "dates", "goal": "reconcile"}
         for op in coordination.WAKES:
@@ -125,7 +126,7 @@ class Repairs(Entry, GoalRuns):
         self.begin("dates")
         self.enter()
         self.observe()
-        ident = Checkpoint.decide(self, "add", "--question", "Which branch?", *FIELDS).split()[0]
+        ident = Checkpoint.decide(self, *asked("Which branch?")).split()[0]
         self.edit(True, decisionIds=[ident])
         seen, steps = set(), []
         for _ in range(10):  # freeze, review, present, two reservations, dispatches and observations, then monitor

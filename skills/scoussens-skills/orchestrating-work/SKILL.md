@@ -144,7 +144,7 @@ If an owner stop rule applies, follow [quality checks](references/quality.md) to
 
 ## 8. Report
 
-Every recorder write refreshes [the run view](references/status.md). After a ruling, record its follow-ups in the ledger and sync any new tasks or holds. Refresh `status` after ledger-only changes. When an answer leaves an external gate in place, put the remaining condition in the task's `hold` before launching anything. A note cannot block a launch.
+Every recorder write refreshes [the run view](references/status.md). `stop-check` requires each ruling's follow-up; sync any new tasks or holds. Refresh `status` after ledger-only changes. When an answer leaves an external gate in place, put the remaining condition in the task's `hold` before launching anything. A note cannot block a launch.
 
 `run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report takes the decisions from the ledger and ends with what the recorder cannot know, such as what is pushed. Add that yourself. The report is the one home of the run's progress: keep no running account of it on the decisions page or in a decision's card.
 

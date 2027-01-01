@@ -67,7 +67,8 @@
       },
       "evidence": {
         "transfer": null,
-        "retain_before_close": null
+        "retain_before_close": null,
+        "adapter": null
       },
       "artifacts": [],
       "limitations": []

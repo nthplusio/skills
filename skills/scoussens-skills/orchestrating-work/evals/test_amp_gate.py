@@ -14,6 +14,7 @@ from test_acceptance import GoalRuns
 from test_intake import RequestFixture
 from test_quality import Quality
 from test_run import SCRIPT, SKILL
+import decisions  # test_run puts scripts/ on the path
 
 
 DRIVER = r"""
@@ -98,8 +99,9 @@ class ScopedGate(GateDriver, GoalRuns, Quality):
         self.link_answer(decision, purpose='limitation', **rule)
         self.ok('accept-limits', '--decision', decision, *self.writer())
         ledger = self.root / '.nthplusio-skills/decisions.json'
-        self.git('add', ledger)
-        self.git('commit', '-qm', 'closing ruling', '--', ledger)
+        files = decisions.ledger_files(ledger)
+        self.git('add', *files)
+        self.git('commit', '-qm', 'closing ruling', '--', *files)
         self.archived.update(self.handles())
         obs = self.observe()['observation']['id']
         self.ok('record-close', '--evidence', obs, *self.writer())
@@ -140,7 +142,8 @@ class ScopedGate(GateDriver, GoalRuns, Quality):
             (self.host_file, json.dumps(host).replace('Stop and document', 'Continue and document')),
             (goal, json.dumps({**json.loads(goal.read_bytes()), 'members': ['first', 'sibling']})),
             (plan, json.dumps({**json.loads(plan.read_bytes()), 'goal': 'Changed'})),
-            (quality, json.dumps(changed)), (ledger, ledger.read_text() + '\n'),
+            (quality, json.dumps(changed)),
+            *((file, file.read_text() + '\n') for file in decisions.ledger_files(ledger)),
             *((self.workspace / a['handoffPath'], 'Changed review') for a in review['history']),
             (result, 'Changed result'),
         ]:

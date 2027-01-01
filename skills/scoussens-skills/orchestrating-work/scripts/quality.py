@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -52,6 +53,12 @@ RECORD = "quality.json"
 SCHEMA_VERSION = 1
 OUTCOMES = ("pass", "fail", "inconclusive")
 MARKER = "Criteria digest:"  # the line every criteria block ends with; dispatch finds stale briefs by it
+# How a block words its rulings. A brief issued before the format was recorded is in format 1. Never reword a format
+# that briefs were issued in: add the next one, or every brief already sent reads as stale.
+# Format 2 gives each ruling's question and what holds. Format 3 gives an accepted recommendation as its option alone.
+BLOCK_FORMAT = 3
+PICK = r"(?:D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?)?(?:option\s+)?(?:\(([a-z])\)|([a-z]))(?!\w)"
+PICKS = re.compile(rf"{PICK}(?:(?:\s*[,;.]\s*|\s+)(?:and\s+)?{PICK})*\s*\.?", re.I)
 CLI = binding.invocation()["quality"]
 
 
@@ -271,20 +278,86 @@ def fingerprint(ledger, ident):
     if found is None:
         return "missing"
     fields = {k: found.get(k) for k in ("id", "kind", "status", "ruling", "question")}
+    if found.get("reading"):
+        # The receipt for the owner's message must outlast the sentence read from it. A direction's question is that
+        # sentence, and an ask's cannot change once shown.
+        del fields["question"]
     if found.get("supersededBy"):
         fields["supersededBy"] = found["supersededBy"]
     return sha(fields)[:12]
 
 
-def ruling_line(ledger, ident):
+def basis(ledger, ident):
+    """What a check's evidence rests on: the decision's fingerprint, and each sentence the owner has vetoed since.
+    A receipt for the owner's message takes the fingerprint alone, since the message still stands."""
+    vetoed = (entry(ledger, ident) or {}).get("reading", {}).get("vetoed")
+    return fingerprint(ledger, ident) + (f"-{len(vetoed)}" if vetoed else "")
+
+
+def sentence(text):
+    text = one_line(text)
+    return text if text.endswith((".", "?", "!")) else text + "."
+
+
+def options_named(found, words):
+    """The options a reply points at by letter, in order. Prose holds "a" and "I", so there they need a label."""
+    number = found["id"][1:]
+    if PICKS.fullmatch(words):
+        named = [m[2] or m[3] for m in re.finditer(PICK, words, re.I) if m[1] in (None, number)]
+    else:
+        named = [next(filter(None, m.groups())) for m in re.finditer(
+            rf"(?<!\w)D{number}\s*[:=.-]?\s*\(?([a-z])(?!\w)|\boption\s+\(?([a-z])(?!\w)|\(([a-z])\)"
+            r"|^([a-z])(?=\s*[.,:;]\s|\s+(?:please|but|only|if)\b)|(?<![\w'’.])(?<!\d )([b-hj-z])(?![\w'’]|\.\w)"
+            r"|(?<=\s)([a-z])\.?$", words, re.I)]
+    return [n for n in dict.fromkeys(map(str.lower, named)) if ord(n) - 97 < len(found["options"])]
+
+
+def what_holds(found, form):
+    """What an answer settled: the text of the option it picked, or the owner's own words with any letter explained."""
+    words = one_line(found["ruling"]["text"])
+    if intake.all_recommended(words) and found["recommendation"].strip():
+        words = one_line(found["recommendation"])
+        for index, option in enumerate(found["options"] if form > 2 else ()):
+            if words.startswith(decisions.recommendation_start(index, option) + " "):
+                return one_line(option)
+    named = options_named(found, words)
+    texts = {n: one_line(found["options"][ord(n) - 97]) for n in named}
+    if len(named) == 1:
+        text = texts[named[0]]
+        quoted = re.match(PICK + r"[.:]?\s+(.+)", words, re.I)
+        if PICKS.fullmatch(words) or quoted and text.startswith(quoted[4]):
+            return text
+    return " ".join([sentence(words) if texts else words, *(f"Option ({n}): {text}" for n, text in texts.items())])
+
+
+def ruling_line(ledger, ident, form):
     found = entry(ledger, ident)
     if found is None:
         return f"- {ident} missing [{fingerprint(ledger, ident)}]: not in the ledger; do not rely on it"
     if found.get("supersededBy"):
         return f"- {ident} superseded by {found['supersededBy']['by']}; do not rely on it"
+    if reading := found.get("reading"):  # no brief quoted one before, so every format words it alike
+        # A direction has no question of its own: it is named by the sentence, which may not be confirmed.
+        ask = "" if decisions.details(ledger, ident)["template"] == "direction" else f"{sentence(found['question'])} "
+        said = (f"Owner's words: “{one_line(found['ruling']['text'])}” The lead's reading is not yet confirmed; do "
+                "not rely on it." if decisions.to_confirm(found) else
+                f"Holds: {sentence(reading['holds'])} Shown to the owner: {reading['shown']['where']}")
+        return f"- {ident} {ask}{said} [{fingerprint(ledger, ident)}]"
+    if form > 1:
+        said = {"answered": lambda: f"Holds: {what_holds(found, form)}",
+                "standing": lambda: "Holds unless the owner vetoes it.",
+                "vetoed": lambda: f"Vetoed, do not rely on it: {one_line(found['ruling']['text'])}",
+                }.get(found["status"], lambda: f"Not settled ({found['status']}), do not rely on it.")()
+        # The fingerprint also moves when the ruling is replaced by one that reads the same.
+        return f"- {ident} {sentence(found['question'])} {said} [{fingerprint(ledger, ident)}]"
     said = found["ruling"]["text"] if found.get("ruling") else found["question"]
     note = "" if decisions.in_force(found) else "; do not rely on it"
     return f"- {ident} {found['status']} [{fingerprint(ledger, ident)}]: {one_line(said)}{note}"
+
+
+def vetoed_sentences(found):
+    """How often the owner has vetoed the sentence that said what their own-words answer holds."""
+    return len(found.get("reading", {}).get("vetoed", []))
 
 
 def apply_vetoes(record, ledger):
@@ -296,7 +369,8 @@ def apply_vetoes(record, ledger):
         ruling = entry(ledger, change["decision"])
         if not ruling or change.get("void"):
             continue
-        if ruling["status"] != "vetoed" and not ruling.get("supersededBy"):
+        reworded = vetoed_sentences(ruling) > change.get("sentencesVetoed", 0)
+        if ruling["status"] != "vetoed" and not ruling.get("supersededBy") and not reworded:
             continue
         item = by_id[change["criterion"]]
         change["void"] = True
@@ -317,6 +391,9 @@ def authorize_amendment(ledger, ident, scope):
     if found.get("supersededBy"):
         raise Refusal(f"{ident} was superseded by {found['supersededBy']['by']}")
     force = decisions.in_force(found)
+    if decisions.to_confirm(found):
+        raise Refusal(f"{ident} waits for the owner to see what their answer holds; show it and record that with "
+                      "decisions.py shown first")
     if scope == "run" and force != "ruling":
         raise Refusal(f"{ident} is a {found['kind']} entry with status {found['status']}; a run criterion is the "
                       "owner's, so only an answered ask changes it")
@@ -413,7 +490,7 @@ def block(record, plan, ledger, name, brief=None):
     rulings = Rulings(record, plan, ledger).resolve(scopes, extra)
     if rulings:
         lines.append("Rulings that apply:")
-        lines += [ruling_line(ledger, ident) for ident in rulings]
+        lines += [ruling_line(ledger, ident, brief.get("blockFormat", 1)) for ident in rulings]
     body = "\n".join(lines)
     return f"{body}\n{MARKER} {sha(body)[:16]} (criteria {criteria_digest(record)})\n"
 
@@ -432,6 +509,8 @@ MONITOR_RULES = """Keep checking the latest watch list until the lead suspends o
 
 FINDING_RULE = """Under Notes include one `Findings: ` line with a JSON array, [] only if you found no defects or advisories. A verifier-failed verdict needs a defect. Give each a stable local id, claim, evidence, criteria (IDs, or [] for an advisory that concerns none of them), severity (defect or advisory), role responsible for repair and exact result. Example: {"id":"movement","claim":"Missed a step","evidence":"Step 3 absent in trace","criteria":["R1"],"severity":"defect","role":"verifier","result":{"kind":"revision","of":"run","ref":"<full commit>"}}. For a file use {"kind":"file","path":"<absolute path>","digest":"<SHA-256>"}. Report defects even if a replay passed. Call something a defect only when you can show it: a failing run, a wrong result, or a statement this work made false. Run the same check on the starting version. If it already failed there, report an `advisory` with both runs, unless this work copies the problem, newly reaches it, or a criterion requires it fixed."""
 
+DECISION_RULE = """If you made or need a decision that this brief does not settle and later work would rest on, propose it on one more line under Notes, `Decisions: ` with a JSON array. Leave the line out otherwise. Example: [{"id":"retention","question":"How long do exports stay on disk?","holds":"Seven days, then the nightly job deletes them.","why":"The disk fills after nine."}]. This proposes it and records nothing: the lead decides or asks the owner."""
+
 WORKER_HANDOFF = """Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line.
 
 ## Status
@@ -448,7 +527,7 @@ live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
 Findings: <JSON array>
-- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+- <assumptions, surprises, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
 - <tasks the lead should consider>
@@ -467,7 +546,7 @@ Your final message is your handoff; the lead reads nothing else:
 live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
 
 ## Target
-`<task name>` at `<branch or commit>`
+`<task name>` at `<full commit>`
 
 ## What I ran
 - <command or step> -> <what happened>
@@ -487,14 +566,86 @@ def where(row):
     return (row.get("integration") or {}).get("commit") or row.get("headCommit") or row.get("branch")
 
 
-def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=(), needs=None):
+SNAPSHOT = "## Decisions this task rests on"
+SNAPSHOT_RULE = ("These are the decisions in force when this brief was written. The lead keeps the ledger, and your "
+                 "checkout may not hold it, so work from this text.")
+
+
+def quote_marks(ledger, idents):
+    """{id: a digest of what quoting that decision rests on}: its ruling, the sentence that holds, and what replaced it
+    or a part of it. How a line is worded, and why it was listed, are not part of it."""
+    parts = decisions.part_links(ledger) if ledger else {}
+    return {ident: sha([basis(ledger, ident), ((entry(ledger, ident) or {}).get("reading") or {}).get("holds"),
+                        [[later["id"], part] for later, part in parts.get(ident, [])]])[:12] for ident in idents}
+
+
+def snapshot_line(ledger, found, parts, width, reason):
+    """The line a brief quotes the decision found in."""
+    shown = f" Shown to the owner: {found['reading']['shown']['where']}" if found.get("reading") else ""
+    return f"- {decisions.lookup_line(ledger, found, parts, width, f' ({reason})')}{shown}"
+
+
+def snapshot(plan, ledger, name):
+    """(the section that gives a worker the decisions its task needs, the marks of those it quotes)."""
+    if not ledger:
+        return "", {}
+    scopes, _ = task_scopes(plan, name)
+    why = decisions.for_task(ledger, {f"{plan.get('rootSlug')}/{scope}" for scope in scopes[1:]}, decisions.plan_ids(plan))
+    held = [(found, reason) for ident, reason in why.items() if decisions.in_force(found := entry(ledger, ident))]
+    if not held:
+        return "", {}
+    parts = decisions.part_links(ledger)
+    for width in (None, decisions.LINE_WIDTH):  # long texts are cut only when the whole ones do not fit
+        lines = [snapshot_line(ledger, found, parts, width, reason) for found, reason in held]
+        text, kept = decisions.bounded([SNAPSHOT, SNAPSHOT_RULE], lines, decisions.LOOKUP_CAP, lambda left: (
+            f"{left} more not shown. Ask the lead if your work touches something these do not settle." if left else None))
+        if kept == len(lines):
+            break
+    return text, quote_marks(ledger, [found["id"] for found, _ in held[:kept]])
+
+
+def quote_changes(ledger, marks):
+    """What happened to each decision a brief quotes that no longer stands as quoted."""
+    current, parts = quote_marks(ledger, marks), decisions.part_links(ledger) if ledger else {}
+    return "; ".join(change_of(ledger, ident, parts) for ident in marks if current[ident] != marks[ident])
+
+
+def change_of(ledger, ident, parts):
+    """What to say of a quoted decision that no longer stands as quoted."""
+    found = entry(ledger, ident)
+    state = decisions.state_of(found, parts) if found else "missing from the ledger"
+    return f"{ident}, " + ("which changed" if state == "in force" else f"now {state}")
+
+
+def misquotes(ledger, text):
+    """quote_changes for a brief whose words nobody issued, so that no record says what it quoted: each decision it
+    quotes in other words than a brief written now would, whatever the reason it was listed for."""
+    lines, parts = text.splitlines(), decisions.part_links(ledger) if ledger else {}
+    changes = []
+    for line in lines[lines.index(SNAPSHOT) + 1:]:
+        if line.startswith("## "):
+            break
+        if not (quoted := re.match(r"- (D[1-9][0-9]*)\b", line)):
+            continue
+        found = entry(ledger, quoted[1])
+        if found and decisions.in_force(found):
+            forms = [snapshot_line(ledger, found, parts, width, "\0").split("\0")
+                     for width in (None, decisions.LINE_WIDTH)]
+            if any(line.startswith(head) and line.endswith(tail) for head, tail in forms):
+                continue
+        changes.append(change_of(ledger, quoted[1], parts))
+    return "; ".join(changes)
+
+
+def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidate=None, excludes=(), needs=None,
+               quoted=""):
     """The whole brief for a task's next attempt, generated from the plan and the frozen criteria."""
     scopes, task = task_scopes(plan, name)
     row = rows.get(name, {})
     attempt = row.get("attempts", 0) + 1
     if attempt > 1 and task.get("retryScope"):
         task = {**task, "scopedGoal": task["retryScope"], "brief": None, "verify": None}
-    authority = plan.get("authority") or {}
+    authority = meta["authority"] or {}
     monitor = coordination.is_monitor(task)
     if monitor:
         if task.get("seat") not in ("mechanical", "worker_mechanical"):
@@ -551,6 +702,9 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     if plan.get("baseBranch"):
         may_push = authority.get("pushBranches") and not task.get("support")
         out.append(f"- Pushing branches is {'allowed' if may_push else 'not allowed'}.")
+    if authority.get("mergeStack"):
+        out.append("- The lead merges this run's branches into its integration branch once each passes its check and CI. "
+                   "Merging into the default or base branch stays the owner's.")
     if authority.get("offLimits"):
         out.append(f"- Do not touch: {', '.join(authority['offLimits'])}")
     out += [f"- Not part of this goal: {text}" for text in excludes]
@@ -561,6 +715,8 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
         if target.get("verify"):
             out.append(f"Its recipe: {target['verify']}")
     out += ["", block(record, plan, ledger, name).rstrip("\n")]
+    if quoted:
+        out += ["", quoted]
     if needs:
         out += ["", f"Evidence this check needs: {needs}. A weaker label does not pass. Report a label only when everything listed for it was checked that way."]
     if task.get("verify"):
@@ -576,27 +732,92 @@ def brief_text(record, plan, ledger, meta, rows, name, report, save_to, candidat
     out += ["", "## Working rules", SAVE_BRIEF.format(path=save_to), "", MONITOR_RULES if monitor else WORKING_RULES, ""]
     handoff = VERIFIER_HANDOFF if task["type"] == "verifier" else WORKER_HANDOFF
     if candidate:
-        handoff = handoff.replace("`<task name>` at `<branch or commit>`", f"`<integration branch>` at `{candidate}`")
-    out.extend([FINDING_RULE, "", handoff])
+        handoff = handoff.replace("`<task name>` at `<full commit>`", f"`<integration branch>` at `{candidate}`")
+    out.extend([FINDING_RULE, "", *([] if monitor else [DECISION_RULE, ""]), handoff])
     return "\n".join(out)
+
+
+def assigned(text):
+    """What a brief says from the run's goal to its working rules: the goal, the task, its boundaries and its criteria.
+    Neither how to report nor where to save the brief is in it."""
+    found = re.search(r"^## The run's goal.*(?=^## Working rules$)", text, re.M | re.S)
+    return found and found[0]
+
+
+def own_criteria(text):
+    """text without the record-wide digest on its criteria block, which another task's criteria change."""
+    return re.sub(rf"^({re.escape(MARKER)} \S+) \(criteria \S+$", r"\1", text, flags=re.M)
+
+
+def written_now(run, record, name, rows, report, save_to, candidate, quoted):
+    """brief_text with what `quality.py brief` takes from the run as it stands, so that a bind compares the same words."""
+    excludes = (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ())
+    return brief_text(record, run.plan, run.ledger, {**run.meta, "authority": run.may()}, rows, name, report, save_to,
+                      candidate, excludes, verifying(run, name) if run.rows[name]["type"] == "verifier" else None, quoted)
+
+
+def current_assignment(run, name, issued, inbox):
+    """A pattern that assigned() of a saved copy must match to say what the brief for name written now says, with the
+    decisions and candidate the issued one named. Only what brief_text itself writes about where another task's
+    result is, and the digest of every task's criteria, may differ. A final check answers to every criterion, so its
+    block must also be the one it was issued, as at dispatch."""
+    record = {**run.quality, "briefs": {**run.quality["briefs"], name: issued}}
+    _, task = task_scopes(run.plan, name)
+    if task["type"] == "verifier":  # a check briefed before a later attempt of what it checks was not briefed on it
+        moment = recorder().lifecycle().moment
+        checked = [task["verifies"]] if task.get("verifies") else task.get("dependsOn") or []
+        if any(h["attempt"] > 1 and moment(h["startedAt"]) > moment(issued["at"])
+               for other in checked for h in run.rows.get(other, {}).get("history", [])):
+            return None
+    if (task["type"] == "verifier" and not task.get("verifies")
+            and sha(block(record, run.plan, run.ledger, name)) != issued.get("criteria")):
+        return None
+    # As at dispatch, an issued text keeps the decisions it quotes while the marks of its latest issue hold. Any other
+    # copy must quote what a brief written now would.
+    if issues := run.quality.get("issuedBriefs", {}).get(name, {}).get(inbox.get("digest")):
+        if quote_changes(run.ledger, issues[-1].get("snapshot", {})):
+            return None
+        found = re.search(rf"^{re.escape(MARKER)} .*\n\n({SNAPSHOT}(?:\n.+)*)", inbox.get("says") or "", re.M)
+        quoted = found[1] if found else ""
+    else:
+        quoted = "" if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, name)[0]
+    slot = os.urandom(8).hex()  # stands for what may differ, and no text of the plan's can hold it
+    rows = {n: row if n == name else {**row, "integration": None, "headCommit": None, "branch": slot}
+            for n, row in run.rows.items()}
+    says = assigned(written_now(run, record, name, rows, None, "", issued.get("candidate", {}).get("commit"), quoted))
+    says = says.replace(f"(criteria {criteria_digest(record)})", f"(criteria {slot})")
+    return r"\S+".join(map(re.escape, says.split(slot)))
 
 
 def brief_problem(record, plan, ledger, name, text, workspace, brief=None):
     """Why this brief cannot be dispatched under the frozen criteria, or None."""
-    expected = block(record, plan, ledger, name, brief)
+    if brief is None:
+        brief = record["briefs"].get(name, {})
+    # The text may be an earlier issue than this one, so each format it can be written in counts as current.
+    own = brief.get("blockFormat", 1)
+    forms = [block(record, plan, ledger, name, {**brief, "blockFormat": form})
+             for form in sorted(range(1, BLOCK_FORMAT + 1), key=lambda form: form != own)]
     headings = re.findall(r"^## Criteria$", text, re.M)
     carried = re.findall(rf"^{re.escape(MARKER)} (\S+)", text, re.M)
     if len(headings) > 1 or len(carried) > 1:
         return f"the brief for {name} contains multiple criteria blocks or digest lines"
     _, task = task_scopes(plan, name)
     if task["type"] == "verifier" and not task.get("verifies"):
-        same = expected in text
+        same = any(form in text for form in forms)
     else:  # Its own criteria and rulings decide. The run-wide digest also moves when another task gains criteria.
-        same = expected.rsplit(" (criteria ", 1)[0] + " (criteria " in text
-    if same and headings:
-        return None
-    current = expected.rsplit(MARKER, 1)[1].split()[0]
+        same = any(form.rsplit(" (criteria ", 1)[0] + " (criteria " in text for form in forms)
     fix = f"generate it again with `{CLI} brief {workspace} --task {name}`"
+    if same and headings:
+        # A newer draft may be on record, so the marks are those of the issue this text is, and an edited text is read
+        # line by line. One without the section predates it or was written by hand, and quotes nothing.
+        issues = record.get("issuedBriefs", {}).get(name, {}).get(sha(text.rstrip().encode()))
+        changes = "" if SNAPSHOT not in text.splitlines() else (
+            quote_changes(ledger, issues[-1].get("snapshot", {})) if issues else misquotes(ledger, text))
+        if changes:
+            return f"the brief for {name} quotes {changes}. Send the agent a current brief; {fix}"
+        return None
+    expected = forms[0]
+    current = expected.rsplit(MARKER, 1)[1].split()[0]
     if carried == [current]:
         actual = text[text.find("## Criteria"):].splitlines(keepends=True)
         for i, line in enumerate(expected.splitlines(keepends=True)):
@@ -706,10 +927,14 @@ def check_provenance(run, check, citations, rulings):
 def ruling_gap(run, ident):
     found = entry(run.ledger, ident)
     link = getattr(run, "goal", {}).get("rulings", {}).get(ident)
+    if found and decisions.to_confirm(found):
+        return f"ruling {ident} waits for the owner to see what their answer holds"
     if found and found["status"] == "vetoed":
         if (not link or link["ruling"] != fingerprint(run.ledger, ident)
                 or not recorder().sibling("presentation").current_permission(run, link["observation"])):
-            return f"ruling {ident} needs the original owner veto; reconcile with reply-card"
+            route = (f"run `{run.link_command(ident, found['ruling']['where'])}`"
+                     if intake.takes_leads_word(run) else intake.adapter_fault(run) or "reconcile with reply-card")
+            return f"ruling {ident} needs the original owner veto; {route}"
     elif link and (not found or found["status"] != "answered"):
         return f"ruling {ident} is no longer in force; reconcile the decision ledger"
     try:
@@ -732,7 +957,7 @@ def ruling_gaps(run):
             recorded = check.get("provenance", {}).get(key, check["rulings"])
             for ident in ids:
                 if ident not in fingerprints:
-                    fingerprints[ident] = fingerprint(run.ledger, ident)
+                    fingerprints[ident] = basis(run.ledger, ident)
                 if ident in recorded and fingerprints[ident] != check["rulings"].get(ident):
                     found = entry(run.ledger, ident)
                     change = (f"was superseded by {found['supersededBy']['by']}" if found and found.get("supersededBy")
@@ -951,6 +1176,8 @@ def verifier_change(run, row, observed=None):
         if brief.get("criteria") and row["name"] in run.tasks and not run.ledger_fault:
             if brief["criteria"] != sha(block(record, run.plan, run.ledger, row["name"], brief)):
                 return "the criteria or rulings changed since the final brief"
+        if not run.ledger_fault and (changes := quote_changes(run.ledger, brief.get("snapshot", {}))):
+            return f"the final brief quotes {changes}"
         if brief.get("inputs") and brief["inputs"] != final_inputs(run):
             return "the goal or integrated result changed since the final brief"
         if brief.get("result") != integrated_result(run, row, observed):
@@ -1167,7 +1394,7 @@ def cmd_amend(args):
         record["amendments"].append({"id": ident, "action": action, "criterion": item["id"], "scope": scope,
                                      "from": before, "to": None if args.retire else item["text"],
                                      "decision": args.decision, "ruling": fingerprint(run.ledger, args.decision),
-                                     "source": source, "at": now()})
+                                     "sentencesVetoed": vetoed_sentences(ruling), "source": source, "at": now()})
         save(run.workspace, record)
         return {"ok": True, "amendment": ident, "criterion": item["id"], "criteriaDigest": criteria_digest(record),
                 "originalDigest": record["originalDigest"], "drift": drift(record, run.plan),
@@ -1229,7 +1456,7 @@ def cmd_brief(args):
             raise Refusal("the linked request requires " + " ".join(f"--decision {key}" for key in sorted(missing)))
         for ident in cited:
             recorder().sibling("directives").design(run, ident)
-        brief = {"decisions": cited, "at": now()}
+        brief = {"decisions": cited, "blockFormat": BLOCK_FORMAT, "at": now()}
         if getattr(run, "goal", {}).get("routes", {}).get(task.get("request"), {}).get("internal"):
             brief["internal"] = True
         row = run.rows[args.task]
@@ -1262,10 +1489,10 @@ def cmd_brief(args):
                     args.candidate_ref or recorder().commit_of(top, ref)):
                 brief["candidate"] = run.candidate_for(top, args.task, ref, None)
                 candidate = brief["candidate"]["commit"]
-            text = brief_text(record, run.plan, run.ledger, run.meta, run.rows, args.task,
-                              args.report, save_to, candidate,
-                              (recorder().sibling("goal_gate").limits(getattr(run, "goal", None)) or {}).get("excludes", ()),
-                              verifying(run, args.task) if row["type"] == "verifier" else None)
+            quoted, marks = ("", {}) if coordination.is_monitor(task) else snapshot(run.plan, run.ledger, args.task)
+            if marks:
+                brief["snapshot"] = marks
+            text = written_now(run, record, args.task, run.rows, args.report, save_to, candidate, quoted)
         brief.update(digest=sha(text.rstrip().encode()), attempt=row["attempts"] + 1,
                      plan=run.meta["planDigest"], writer=run.meta["writer"])
         if not args.block_only:
@@ -1407,7 +1634,7 @@ def cmd_check(args):
             if args.outcome == "pass" or ident in check["citations"]:
                 if reason := ruling_gap(run, ident):
                     raise Refusal(reason)
-        check["rulings"] = {ident: fingerprint(run.ledger, ident) for ident in rulings}
+        check["rulings"] = {ident: basis(run.ledger, ident) for ident in rulings}
         record["findings"].update(new)
         record["checks"].append(check)
         save(run.workspace, record)
@@ -1551,7 +1778,7 @@ def main(argv=None):
     p.add_argument("--decision", action="append")
     p.add_argument("--findings", metavar="JSON")
     p.add_argument("--addresses", action="append")
-    p.add_argument("--control", nargs=2, action="append", default=[], metavar=("EXPECTED", "OBSERVED"))
+    p.add_argument("--control", nargs=2, action=recorder().Values, default=[], metavar=("EXPECTED", "OBSERVED"))
     p = sub.add_parser("report")
     p.add_argument("workspace")
     p.add_argument("--writer", required=True)
@@ -1574,6 +1801,7 @@ def main(argv=None):
     if args.command in ("amend",) and not args.criterion and not args.add_to:
         parser.error("amend needs --criterion or --add-to")
     try:
+        recorder().keep_reader(args.workspace)
         out = {"freeze": cmd_freeze, "amend": cmd_amend, "brief": cmd_brief, "check": cmd_check,
                "status": cmd_status, "report": cmd_report, "triage": cmd_triage}[args.command](args)
     except (Refusal, findings.Invalid) as err:

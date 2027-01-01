@@ -47,6 +47,7 @@ RUN_FILES = REQUIRED + ("quality.json", "lifecycle.json", "decision-weights.json
                         "watchdog.paused")
 RUN_DIRS = ("handoffs", "briefs")
 TRANSIENT = ("watchdog.paused",)  # removed on purpose when the run resumes, so a later checkpoint may lack it
+LEADS_WORD = "No reader sees the lead's conversation in run {run}, so {what} rest on the lead's word there."
 MONITORING_PAUSED = ("watchdog.paused suspends automatic monitoring only. Read the owner's full instruction. "
                      "Use sync --watchdog only if continued monitoring is confirmed.")
 CREDENTIAL = re.compile(
@@ -605,6 +606,13 @@ def ledger_files(root):
     return ledger.relative_to(root).as_posix(), found
 
 
+def ledger_part(root, ledger, name):
+    """Whether name, relative to root like ledger, is a file the ledger needs: its own or, at version 8, a record."""
+    import decisions
+    return name == ledger or bool(Path(name).parent == Path(ledger).with_suffix("")
+                                  and decisions.RECORD_NAME.match(Path(name).name) and decisions.in_records(Path(root) / ledger))
+
+
 def files_of(records, lid):
     """{path relative to the root: bytes} of everything this lead's role needs back after losing the workspace:
     its lead record, its goals, each of their runs' files and the configured decision ledger with its notes.
@@ -711,7 +719,7 @@ def checkpoint(records, lid, *, migrating=False, rotate=False):
             # A run's record or the same ledger going missing is damage; a removed pause marker, a note, or the
             # ledger of a name the settings no longer configure is not.
             missing = {e["path"] for e in previous["files"]
-                       if e["path"] == ledger == previous.get("ledger")
+                       if ledger == previous.get("ledger") and ledger_part(Path(records).parent, ledger, e["path"])
                        or e["path"].startswith(f"{Path(records).resolve().name}/")
                        and Path(e["path"]).name not in TRANSIENT} - files.keys()
             if missing:
@@ -1187,7 +1195,7 @@ def obligations(lead, runs):
                           "review-decisions", "plan"):
                 items.append((kind, slug))
             elif kind in ("diagnose", "reconcile", "retained-capacity", "locate", "plan-fix", "follow-up", "integrate", "reuse",
-                          "finding", "legacy-review", "directive", "intake"):
+                          "finding", "legacy-review", "directive", "intake", "stale-citation"):
                 items.append((kind, f"{slug}/{action['subject']}"))
             elif kind in ("report", "launch") and "lifecycle" in out:
                 items.append((kind, f"{slug}/{action['subject']}"))
@@ -1202,7 +1210,9 @@ def obligations(lead, runs):
             items += [("follow-up", f"{slug}/{item['id']}") for item in out.get("obligations", {}).get("followUps", [])
                       if item["gatesGoal"]]
             items += [("exhausted", f"{slug}/{item['task']}") for item in out["exhausted"]]
-            items += [("decision", f"{slug}/{ident}") for ident in queue.get("open", []) + queue.get("disclose", [])]
+            waiting = queue.get("open", []) + queue.get("disclose", [])
+            waiting += [item["id"] for item in queue.get("toConfirm", [])]
+            items += [("decision", f"{slug}/{ident}") for ident in waiting]
         items += [("close-worker", f"{slug}/{item['agentId']}") for item in out["toClose"]]
         items += [("uncertain-effect", f"{slug}/{key}") for key in out.get("pendingEffects", [])]
         items += [("unmatched-worker", f"{slug}/{key}") for key in out.get("unmatchedWorkers", [])]
@@ -1424,6 +1434,9 @@ def resume(root, handle, overview, cli, skill_text, store=None, hook=None, page=
     }
     if hook_gap:
         card["hookFacts"] = hook_gap
+    if taken := {run.name: out["leadsWord"] for run, out in seen if out and out.get("leadsWord")}:
+        first, *others = taken
+        card["leadsWord"] = taken[first] + (f" The same holds in {', '.join(others)}." if others else "")
     if "untracked" in (cursor := lead.get("cursors", {}).get("lead", {})):
         card["intake"] = {"through": cursor.get("through"), "untracked": cursor["untracked"], "gap": cursor["gap"]}
     if any((run / "watchdog.paused").exists() for run in runs):

@@ -14,9 +14,10 @@ from test_acceptance import GoalRuns
 import test_continuation
 import test_run
 from test_quality import Quality
-from test_run import DEFECT, FIELDS, PASS, SCRIPT, SKILL, task
+from test_run import DEFECT, PASS, SCRIPT, SKILL, asked, imported, keep_version_7, task
 
 sys.path.insert(0, str(SCRIPT.parent))
+import decisions  # noqa: E402
 import findings  # noqa: E402
 import run  # noqa: E402
 
@@ -230,7 +231,7 @@ class Overruled(Quality):
         self.launch("check")
         self.fail("check", "old")
         for name in ("later", "check"):
-            self.decide("add", "--question", f"How should {name} go?", *FIELDS, "--block", f"demo/{name}")
+            self.decide(*asked(f"How should {name} go?", blocks=[f"demo/{name}"]))
         self.reject("check@1:old")
         self.assertEqual(self.ok("next")["decisions"]["priority"], ["D2", "D1"])
 
@@ -308,6 +309,12 @@ class PausedChecks(GoalRuns, Quality):
 
 class StopRules(GoalRuns, Quality):
     git = test_run.Repository.git
+    records = False  # one version 7 file, which an earlier release left; StopRulesInRecords runs the same on version 8
+
+    def setUp(self):
+        super().setUp()
+        if not self.records:
+            keep_version_7(self.root / ".nthplusio-skills/decisions.json")
 
     def failed_review(self, number, revision):
         handle = f"reviewer-{number}"
@@ -529,9 +536,11 @@ class StopRules(GoalRuns, Quality):
                             {"reviewedRevision": "a" * 40}, {"condition": {**rule["condition"], "repair": "dates@1"}}):
                 decision = self.ask("Accept a different scope")
                 self.link_answer(decision, purpose="limitation", **{**rule, **invalid})
+                self.decide("consequence", decision, "--kind", "none", "--what", "It accepts nothing here")
                 self.refused("accept-limits", "--decision", decision, *self.writer())
             decision = self.ask("Stop after the repair and document the uncertain date")
             self.link_answer(decision, purpose="limitation", **rule)
+            self.decide("consequence", decision, "--kind", "none", "--what", "The run stops here")
             receipt = self.ok("accept-limits", "--decision", decision, *self.writer())["receipt"]
             self.assertEqual(receipt["failedCriteria"], ["R1"])
             self.assertEqual(receipt["reviewedRevision"], revision)
@@ -649,6 +658,46 @@ class StopRules(GoalRuns, Quality):
         self.assertEqual(self.ok("next")["delivery"], "open")
 
 
+class StopRulesInRecords(StopRules):
+    """The same closing records and history when each decision is its own file. A commit of the ledger here is a
+    commit of its settings and every record."""
+
+    records = True
+
+    def ledger(self):
+        return decisions.load(self.root / ".nthplusio-skills/decisions.json")
+
+    def git(self, *args):
+        ledger = ".nthplusio-skills/decisions.json"
+        if ledger in map(str, args) or self.root / ledger in args:
+            args = (*args, *(path for path in decisions.ledger_files(self.root / ledger)[1:] if str(path) not in args))
+        return super().git(*args)
+
+    def test_only_a_saved_stop_survives_a_linear_history_of_ledger_updates(self):
+        decision = self.ask()  # a decision this run never cites
+        plan = self.close_records()
+        record = self.root / ".nthplusio-skills/decisions/D2.json"
+        self.assertEqual(self.ok("next")["repositoryPlan"]["decisionIds"], ["D2"])
+        self.decide("edit", decision, "--block", "other/task")
+        self.git("commit", "-qm", "another run's decision", "--", self.root / ".nthplusio-skills/decisions.json")
+        self.assertEqual(self.ok("next")["delivery"], "accepted-with-limits")
+        tip, good = self.git("rev-parse", "HEAD"), record.read_bytes()
+        changed = json.loads(good)
+        changed["ruling"]["words"] = "Continue instead"
+        record.write_text(json.dumps(changed))
+        self.assertEqual(self.ledger()["entries"][1]["ruling"]["text"], "Continue instead")  # still a ledger
+        self.git("commit", "-qm", "different ruling", "--", record)
+        self.assertEqual(self.ok("next")["delivery"], "open")
+        record.write_bytes(good)
+        self.git("commit", "-qm", "restore ruling", "--", record)
+        self.assertEqual(self.ok("next")["delivery"], "open")  # a net diff would hide the other ruling
+        self.git("switch", "--detach", tip)
+        record.write_bytes(good + b"\n")
+        self.assertEqual(self.ok("next")["delivery"], "open")  # the record does not match HEAD
+        record.write_bytes(good)
+        self.consolidate(plan)
+
+
 class Delivery(GoalRuns):
     def test_only_current_owner_authority_for_this_run_and_finding_can_accept_a_limitation(self):
         self.begin("dates")
@@ -662,9 +711,9 @@ class Delivery(GoalRuns):
         key = "Q2:failure"
 
         def ruling(question, source, words):
-            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", question,
-                            "--where", source, "--at", "2026-01-01T10:00:00Z", "--ruling", words],
+            subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                            *imported(question, words, where=source, at="2026-01-01T10:00:00Z"),
+                            "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                            env=self.env, check=True, capture_output=True)
 
         def limit(decision):
@@ -948,8 +997,8 @@ t.check('--result-file', path)
 
         from test_continuation import Checkpoint
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Which time zone?", "--where", "new",
-                          "--ruling", "Use local time", "--at", "2026-01-02T10:00:00+00:00")
+        Checkpoint.decide(self, *imported("Which time zone?", "Use local time", where="new",
+                                          at="2026-01-02T10:00:00+00:00"))
         Checkpoint.decide(self, "supersede", "D1", "--by", "D2")
         self.assertFalse(self.ok("next")["quality"]["allCovered"])
         self.link_answer("D2", purpose="design")

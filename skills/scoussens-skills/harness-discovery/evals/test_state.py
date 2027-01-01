@@ -235,6 +235,21 @@ class StateTests(unittest.TestCase):
         result = self.state("check", "discovery")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_check_holds_the_adapter_fact_to_its_shape(self):
+        discovery = discovery_document()
+        amp = discovery["harnesses"]["Amp"]
+        for adapter in (None, "tidewater-originals"):
+            amp["evidence"]["adapter"] = adapter
+            self.save(discovery)
+            self.assertEqual(self.state("check", "discovery").returncode, 0, adapter)
+        for adapter in (True, "", ["one"]):
+            with self.subTest(adapter=adapter):
+                amp["evidence"]["adapter"] = adapter
+                self.save(discovery)
+                result = self.state("check", "discovery")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("evidence.adapter", result.stderr)
+
     def test_compaction_facts_follow_their_rule(self):
         """Each fact is null or {text, basis, source}; the three event facts add name and configured, both text or both
         null. basis is exercised or documented. Nothing is exercised in an entry written from documentation."""
@@ -661,6 +676,14 @@ class StateTests(unittest.TestCase):
                 entry = json.loads(path.read_text())["entry"]
                 self.assertTrue(entry["terms"]["delegate"] or entry["terms"]["helper"], "a seeded entry must not start unmapped")
 
+
+    def test_the_template_and_every_shipped_entry_record_whether_an_adapter_ships(self):
+        template = json.loads((SKILL / "assets/discovery.template.json").read_text())
+        entries = {"template": next(iter(template["harnesses"].values()))}
+        entries.update({path.name: json.loads(path.read_text())["entry"] for path in (SKILL / "registry").glob("*.json")})
+        for name, entry in entries.items():
+            with self.subTest(name):
+                self.assertIn("adapter", entry["evidence"])
 
     def test_every_shipped_registry_entry_records_what_a_compaction_keeps(self):
         for path in sorted((SKILL / "registry").glob("*.json")):
