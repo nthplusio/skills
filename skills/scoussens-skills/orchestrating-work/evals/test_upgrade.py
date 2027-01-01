@@ -517,7 +517,7 @@ class Upgrade(base.Workspace):
         return proc.stderr if code else json.loads(proc.stdout)
 
     def decision(self, *args, skill=base.SKILL):
-        done = self.cli(*args, "--ledger", self.ledger, script="decisions", skill=skill, code=None)
+        done = self.cli(*base.on_form(args), "--ledger", self.ledger, script="decisions", skill=skill, code=None)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):

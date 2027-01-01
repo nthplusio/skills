@@ -7,7 +7,6 @@ Usage:
     where DETERMINATION is --level LEVEL --row ROW --policy-version N [--criterion ID]... [--evidence TEXT]...
   decisions.py import FILE (--ruling TEXT | --ruling-file FILE | --withdrawn REASON) --at TIME
                    [--choice LETTER|other] [--holds SENTENCE] [--id ID] [--where TEXT] [--ledger PATH]
-  decisions.py import --question TEXT (...) --at TIME [--kind ask|decided]   (a version 7 ledger)
   decisions.py card (ID... | --unshown) [--ledger PATH]
   decisions.py notes ID [--ledger PATH]
   decisions.py shown (ID... | --all) --where TEXT [--at TIME] [--ledger PATH]
@@ -134,9 +133,8 @@ stderr. The page names a decision's notes by a link only when the ledger says wh
 writes from every notes file. Without it the page gives the file's path as text, since a link to a file opens
 nothing on a published page. `link` puts a named link, such as an archive of older decisions, at the top of the
 page. `import` records a decision closed before the ledger held it, such as one
-on a page kept by hand, with --id when the owner already knows it by a number. A version 8 ledger takes it as a
-filled form, checked as submit checks it, with its ruling or withdrawal and date in the same save; a version 7
-ledger takes one sentence saying what was decided. A ledger of schemaVersion 6, from before ask replacement, 5, from before either `determination` or `consequences` and
+on a page kept by hand, with --id when the owner already knows it by a number. It takes a filled form, checked as
+submit checks it, with its ruling or withdrawal and date in the same save. A ledger of schemaVersion 6, from before ask replacement, 5, from before either `determination` or `consequences` and
 `supersededBy`, 4, from before all three, 3, from before `after`, or 2, from before links and a notes address, is
 read and rewritten on the first save.
 A ledger written before cards had fields (schemaVersion 1) is still read. Its entries are marked `legacy`,
@@ -2338,7 +2336,7 @@ def cmd_submit(args):
     if faults:
         raise Refusal(f"nothing was saved: {listed(faults)}")
     if closing:
-        closing(args, entry, detail)
+        closing(args, entry, detail, in_parts)
     if args.edit:
         old.update(entry)
     else:
@@ -2346,7 +2344,7 @@ def cmd_submit(args):
             entry.update(id=f"D{ledger['nextId']}", replaces=old["id"], shown=None, added=at)
             close_replaced(ledger, old, entry)
         ledger["entries"].append(entry)
-        ledger["nextId"] = max(ledger["nextId"], number) + 1
+        ledger["nextId"] = max(ledger["nextId"], number + 1)  # an imported number below it moves nothing
     if in_parts:
         ledger.details[entry["id"]] = detail
     if direct or closing and entry["status"] == "answered":
@@ -2376,48 +2374,15 @@ def revision_problems(old, template, args):
 
 
 def cmd_import(args):
-    """A decision that was closed before the ledger held it, as one entry: what was decided, and the owner's
-    words or the reason it was dropped. It asks for none of the fields of a card, since nobody rules on it again."""
+    """A decision that was closed before the ledger held it, as one entry: a checked form, and the owner's words or
+    the reason it was dropped."""
     path = ledger_path(args)
     ledger = load(path)
-    if args.file is not None:
-        import_form(args, path, ledger)
-        return
-    if isinstance(ledger, Ledger):
-        raise Refusal(f"nothing was saved: a version {RECORDS_VERSION} ledger takes no decision without a checked "
-                      "form. Print one with new --template NAME (choice, approval, action, direction or decided), "
-                      "fill it and run import FILE with --ruling and --at, or --withdrawn and --at")
-    args.kind = args.kind or "ask"
-    ruled = closed_by(args)
-    if not (args.question or "").strip():
-        raise Refusal("import needs --question: what was decided, as one sentence")
-    if words(args.question) > CAPS["question"]:
-        raise Refusal(f"--question is {words(args.question)} words and a row of the page gives it "
-                      f"{CAPS['question']}; say what was decided in one sentence and put the rest in the entry's "
-                      "notes file (decisions.py notes <id>)")
-    if args.choice is not None or args.holds is not None:
-        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
-                      f"{'--choice' if args.choice else '--holds'}; run migrate first, or leave it out")
-    number = imported_number(args, ledger, path)
-    at = moment_from(args)
-    entry = {"id": f"D{number}", "kind": args.kind, "question": args.question, "recommendation": "", "why": "",
-             "now": "", "example": "", "options": [], "steps": [], "ifWait": "", "tradeoff": "", "blocks": [],
-             "after": [], "determination": None, "consequences": [], "supersededBy": None, "legacy": False,
-             "status": "withdrawn", "ruling": None, "withdrawn": None, "shown": None, "added": at}
-    if ruled:
-        text = text_from(args, "ruling", "ruling")
-        if text is None or not text.strip():
-            raise Refusal("import needs the owner's own words: pass them with --ruling TEXT or --ruling-file FILE")
-        entry.update(status="answered" if args.kind == "ask" else "vetoed", consequences=None,
-                     ruling={"text": text, "at": at, "where": args.where})
-    else:
-        if not args.withdrawn.strip():
-            raise Refusal("--withdrawn needs the reason the ask was dropped, and what replaced it")
-        entry["withdrawn"] = {"at": at, "reason": args.withdrawn}
-    ledger["entries"].append(entry)
-    ledger["nextId"] = max(ledger["nextId"], number + 1)
-    save(path, ledger)
-    print(entry["id"])
+    if args.file is None:
+        raise Refusal("nothing was saved: a decision is saved only from a checked form. Print one with new --template "
+                      "NAME (choice, approval, action, direction or decided), fill it and run import FILE with "
+                      "--ruling and --at, or --withdrawn and --at")
+    import_form(args, path, ledger)
 
 
 def closed_by(args):
@@ -2455,9 +2420,9 @@ def imported_number(args, ledger, path):
 def import_form(args, path, ledger):
     """Save a checked form as a decision already closed: the form is checked as submit checks it, then takes its
     ruling or withdrawal, in one save."""
-    if not isinstance(ledger, Ledger):
-        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger takes no form with import; run migrate "
-                      "first")
+    if not isinstance(ledger, Ledger) and (args.choice is not None or args.holds is not None):
+        raise Refusal(f"nothing was saved: a version {SCHEMA_VERSION} ledger has no place for "
+                      f"{'--choice' if args.choice is not None else '--holds'}; run migrate first, or leave it out")
     if args.question is not None or args.kind is not None:
         raise Refusal("nothing was saved: the form says what was decided and by whom, so leave --question and --kind "
                       "out")
@@ -2465,7 +2430,7 @@ def import_form(args, path, ledger):
     cmd_submit(args)
 
 
-def close_imported(args, entry, detail):
+def close_imported(args, entry, detail, in_parts):
     """Give the decision a checked form holds the ruling or withdrawal that closed it."""
     if detail["template"] == "direction":
         given = (args.ruling, args.ruling_file, args.withdrawn, args.choice, args.holds, args.where)
@@ -2488,7 +2453,8 @@ def close_imported(args, entry, detail):
     entry.update(status="answered" if entry["kind"] == "ask" else "vetoed", consequences=None,
                  ruling={"text": text, "at": entry["added"], "where": args.where})
     if entry["kind"] == "ask":
-        read_answer(args, entry, detail, "" if args.holds is None else holds_from(args.holds))
+        if in_parts:  # version 7 keeps the words alone, as answer does there
+            read_answer(args, entry, detail, "" if args.holds is None else holds_from(args.holds))
     elif args.choice is not None or args.holds is not None:
         raise Refusal("nothing was saved: a veto takes no --choice or --holds")
 
@@ -3643,12 +3609,10 @@ def build_parser():
     p.set_defaults(edit=None, replace=None)
     determination_flags(p)
     p = command("import", cmd_import)
-    p.add_argument("file", metavar="FILE", nargs="?", help="a filled form (- for standard input), which a version 8 "
-                   "ledger needs")
-    p.add_argument("--kind", choices=("ask", "decided"), help="without FILE: ask, the default, for a question the "
-                   "owner answered or that was dropped; decided for a choice of the agent's that the owner vetoed")
-    p.add_argument("--question", help=f"without FILE: what was decided, as one sentence; at most {CAPS['question']} "
-                   "words")
+    p.add_argument("file", metavar="FILE", nargs="?", help="a filled form (- for standard input)")
+    # Neither is taken any more. Both still parse, so an older instruction is told what replaced them.
+    p.add_argument("--kind", help=argparse.SUPPRESS)
+    p.add_argument("--question", help=argparse.SUPPRESS)
     p.add_argument("--choice", help="with FILE: as answer takes it")
     p.add_argument("--holds", help="with FILE: as answer takes it")
     p.set_defaults(level=None, row=None, policy_version=None, criteria=None, evidence=None)

@@ -10,7 +10,7 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT, action, asked, keep_version_7
+from test_run import DECISIONS, SCRIPT, action, asked, keep_version_7, on_form
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -356,7 +356,7 @@ class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
 
     def ledger(self, *args):
         keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
+        subprocess.run([sys.executable, "-B", DECISIONS, *on_form(args), "--ledger", self.root / ".nthplusio-skills/decisions.json"],
                        env=self.env, capture_output=True, check=True)
 
     def type(self, words):
@@ -372,7 +372,7 @@ class ClaudeCards(ClaudeSession):
 
     def ledger(self, *args):
         keep_version_7(args, self.root / ".nthplusio-skills/decisions.json")
-        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
+        return subprocess.check_output([sys.executable, "-B", DECISIONS, *on_form(args), "--ledger",
                                         self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
 
     def ask(self, question="Which time zone?", options=options):
