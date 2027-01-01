@@ -3765,6 +3765,22 @@
           },
           "resolved": null,
           "dropped": null
+        },
+        {
+          "id": "D121.2",
+          "kind": "work",
+          "what": "Not done under D121.1: record the nine findings as accepted limits once a recorder can take an owner limit from Amp. Until then they stay deferred on D121b.",
+          "tasks": [
+            "docs/plans/decision-records-build.md"
+          ],
+          "party": "",
+          "next": "",
+          "state": "open",
+          "added": "2027-01-01T22:08:57.575+00:00",
+          "implemented": null,
+          "verified": null,
+          "resolved": null,
+          "dropped": null
         }
       ],
       "supersededBy": null,
@@ -3784,7 +3800,7 @@
     }
   ],
   "documentRequired": true,
-  "publishedRevision": "a9c79657f0bf67a2f49d3d275be659f539c8022756ca2e546d20cb37a09a414c",
+  "publishedRevision": "37c1fff830de02a207a20ba6f6ea8168117f16299b1015a0026e27842d9bd689",
   "publishedBlockers": [
     "66690c66601ea3d017a021ec6857588a510547bd435c4e94d01561c7744a440f",
     "2e17d4783c76f0c9e17d7060ac1b4af7874d08c275ec8673c84c1d5b925a7661",
