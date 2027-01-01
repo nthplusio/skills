@@ -912,10 +912,27 @@ def ordered(ledger):
     return {**{key: ledger[key] for key in FIELD_ORDER if key in ledger}, **ledger}  # one order in every file
 
 
+def holds_unrecorded(file, records):
+    """Whether file is a one-file ledger with a decision that has no record, as a migrate that stopped part way
+    leaves beside its records."""
+    try:
+        return any(entry["id"] not in records for entry in json.loads(file.read_bytes())["entries"])
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
+
+
 def restore_hint(path):
     if RECORD_NAME.match(path.name):
         return "only decisions.py writes this file, so restore it from Git"
     backup = Path(str(path) + ".bak")
+    records = record_paths(path)
+    if records and not holds_unrecorded(backup, records):  # version 8, whose .bak no save renews
+        settings = json.dumps({"schemaVersion": RECORDS_VERSION, "published": None, "notesPublished": None, "links": []})
+        keep = f" Do not copy {backup.name} over it: that is the ledger from before migrate." if backup.exists() else ""
+        return (f"only decisions.py writes this file. The decisions are in the records in {record_path(path, 'D1').parent}, "
+                f"so keep them and replace only {path.name}: restore it from a Git commit where it reads "
+                f'"schemaVersion": {RECORDS_VERSION}, or, with none, write {settings} into it and set the page\'s '
+                f"addresses again with link, publish and publish-notes.{keep} Then run check")
     where = f"{backup.name} beside it holds the copy from before the last save" if backup.exists() else \
         "restore the copy from before it was edited"
     return f"only decisions.py writes this file, so {where}"

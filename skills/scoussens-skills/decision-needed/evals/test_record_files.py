@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -242,6 +243,43 @@ class CheckedRecords(RecordsTest):
                 self.file("D1").write_bytes(before)
                 if name:
                     self.file("D1").with_name(name).unlink()
+
+
+class DamagedLedgerFile(RecordsTest):
+    """What a refusal says to do about a decisions.json that cannot be read."""
+
+    DAMAGE = {"cut off": lambda text: text[:len(text) // 2], "emptied": lambda text: "",
+              "an unknown field": lambda text: text.replace("{", '{"theme": "dark",', 1)}
+
+    def test_after_migrate_the_repair_keeps_every_record(self):
+        self.add("First?")
+        self.ok("migrate")
+        self.add("Second?")
+        self.ok("shown", "--all", "--where", "reply 1")
+        self.ok("answer", "D1", "--ruling", "D1a")
+        good, kept = self.ledger.read_text(encoding="utf-8"), DECISIONS.load(self.ledger)
+        for name, damage in self.DAMAGE.items():
+            with self.subTest(damage=name):
+                self.ledger.write_text(damage(good), encoding="utf-8")
+                said = self.run_cli("check")
+                self.refused(said, "from a Git commit", "Do not copy decisions.json.bak over it", "before migrate")
+                self.assertNotIn("holds the copy", said.err)
+                self.ledger.write_text(re.search(r"write (\{.*?\}) into it", said.err)[1], encoding="utf-8")
+                self.ok("check")
+                self.assertEqual(DECISIONS.load(self.ledger), kept)
+
+    def test_a_one_file_ledger_is_still_restored_from_its_backup(self):
+        for question in ("First?", "Second?", "Third?"):
+            self.add(question)
+        good, hint = self.ledger.read_text(encoding="utf-8"), "decisions.json.bak beside it holds the copy"
+        for records in ((), ("D1",)):  # none, then what a migrate that stopped part way leaves
+            for name, damage in self.DAMAGE.items():
+                with self.subTest(records=records, damage=name):
+                    for ident in records:
+                        self.ledger.with_suffix("").mkdir(exist_ok=True)
+                        (self.ledger.with_suffix("") / f"{ident}.json").write_text("{}")
+                    self.ledger.write_text(damage(good), encoding="utf-8")
+                    self.refused(self.run_cli("check"), hint)
 
 
 class AfterAMerge(RecordsTest):
