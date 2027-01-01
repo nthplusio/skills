@@ -33,24 +33,30 @@ TIE = "Run sync --parent-run <workspace of the run above> once that run shows a 
 CI = '{"commit": "<full head SHA>", "source": "<link>", "checks": {"<name>": "passed"}}'
 
 
-def card_answer(run, live):
-    """What the owner's newest answer to S4 on a linked decision card allows, as {flag: true}, or None when none is linked.
-    One that cannot be verified allows nothing. Without live, it counts as the run recorded it: a lead below cannot read
-    the owner's messages again."""
+def newest_answer(run):
+    """The decision whose linked card holds the owner's newest answer to S4, or None."""
     texts, linked = dict(kickoff.PUBLISH), []
     for key in getattr(run, "goal", {}).get("rulings", {}):
         entry = quality.entry(run.ledger, key)
         if entry and any(intake.option_text(option) in texts for option in entry["options"]):
             linked.append((intake.moment(run.goal["rulings"][key]["observation"]["at"]), key))
-    if not linked:
+    return max(linked)[1] if linked else None
+
+
+def card_answer(run, live):
+    """What that answer allows, as {flag: true}, or None when none is linked. One that cannot be verified allows nothing.
+    Without live, it counts as the run recorded it, unless that run noticed since that it no longer holds: a lead below
+    cannot read the owner's messages again."""
+    if not (newest := newest_answer(run)):
         return None
     try:
-        newest = max(linked)[1]
         link = run.goal["rulings"][newest]
+        if not live and link["observation"]["source"] in intake.noticed(run.workspace):
+            return {}
         proof = directives.authority(run, newest, "design") if live else link["observation"]
         if link["ruling"] != quality.fingerprint(run.ledger, newest) or intake.on_leads_word(run, proof):
             return {}
-        return texts.get(intake.option_text(intake.picked(run, proof)), {})
+        return dict(kickoff.PUBLISH).get(intake.option_text(intake.picked(run, proof)), {})
     except Refusal:
         return {}
 

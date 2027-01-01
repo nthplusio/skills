@@ -824,7 +824,7 @@ def pauses(run, live=True):
 
 
 def noticed(workspace):
-    """The releases this run found changed or gone when it last read the owner's messages."""
+    """The releases and S4 answers this run found changed or gone when it last read the owner's messages."""
     path = Path(workspace) / "noticed.json"
     try:
         return set(json.loads(path.read_bytes())["releases"])
@@ -835,17 +835,29 @@ def noticed(workspace):
 
 
 def notice(workspace, load):
-    """Keep, for the runs below, which releases of a pause or prohibition no longer hold here. A command that cannot read
-    the owner's messages notices nothing. One that reads only what the last resume saved adds, and never takes back.
+    """Keep, for the runs below, which releases of a pause or prohibition no longer hold here, and whether the newest
+    answer to S4 on a card does. A command that cannot read the owner's messages notices nothing. One that reads only what
+    the last resume saved adds releases, and never takes back.
     The file stands apart from the run's token, so noticing makes no --seen stale."""
     lifted = [g for g in lifecycle.load(workspace)["grants"] if g["effect"] == "deny" and g["revoked"]]
-    if not lifted and not any(e["kind"] == "resume" for e in store.lineage(workspace)[0].get("directives", [])):
+    goal = store.lineage(workspace)[0]
+    released = lifted or any(e["kind"] == "resume" for e in goal.get("directives", []))
+    if not released and not goal.get("rulings"):
         return
+    import directives
+    import stack
     run = load(workspace)
+    if not (answer := stack.newest_answer(run)) and not released:
+        return
     saved_only = adapter(run)["host"] == "Amp" and recorded_view.get()
     found = {held["disputedRelease"] for held in pauses(run).values() if "disputedRelease" in held}
     standing = {g["id"] for g in current_grants(run, {"grants": lifted}) if not g["revoked"]}
     found |= {g["revoked"]["source"] for g in lifted if g["id"] in standing}
+    if answer and not saved_only:
+        try:
+            directives.authority(run, answer, "design")
+        except Refusal:
+            found.add(run.goal["rulings"][answer]["observation"]["source"])
     before = noticed(run.workspace)
     if saved_only:
         found |= before

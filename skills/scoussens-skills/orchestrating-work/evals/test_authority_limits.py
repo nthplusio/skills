@@ -2,6 +2,8 @@
 commit, CI results for the head, and nothing the owner did not answer."""
 
 import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -10,7 +12,7 @@ import test_intake
 import test_kickoff_authority as authority
 from test_kickoff_authority import ALLOWS, INTO, STACKS, TOP, task
 from test_lifecycle import OWNER
-from test_run import BRIEF, ago, filed
+from test_run import BRIEF, SCRIPT, ago, filed
 import kickoff  # test_run puts the skill's scripts on the path
 import quality
 import stack
@@ -1032,7 +1034,8 @@ class AskedAgain(test_intake.CardFixture):
         self.assertEqual(self.ok("sync")["authority"], {**wider, "mergeStack": False})
         self.open_pr(self.ok)
 
-    def test_a_second_level_run_gets_what_a_linked_answer_gave_the_run_above(self):
+    def slice_below(self):
+        """A second-level run under this one, once the owner's answer D2c allowed both to push and open pull requests."""
         self.ask("D2", *S4)
         self.say("D2", "D2c")
         self.assertTrue(self.ok("sync")["authority"]["openPullRequest"])
@@ -1048,6 +1051,40 @@ class AskedAgain(test_intake.CardFixture):
                   acceptanceCriteria=["Do not invent a date"], authority=wider)
         done = self.ok("init", "--depth", 2, "--parent-run", above, writer="sublead")
         self.assertEqual(done["authority"], {**wider, "mergeStack": False})
+        return above, self.workspace
+
+    def test_a_second_level_run_gets_what_a_linked_answer_gave_the_run_above(self):
+        self.slice_below()
+
+    def test_an_edited_answer_above_holds_below_until_it_is_given_again(self):
+        above, below = self.slice_below()
+
+        def opens(name, call):
+            subprocess.run([sys.executable, "-B", str(SCRIPT), "checkpoint", "--root", self.root, "--handle", "sublead"],
+                           env=self.env, capture_output=True, check=True)
+            self.workspace = below
+            done = call("effect", "--intend", "open-pr", "--target", name, "--writer", "sublead",
+                        "--seen", self.ok("next")["token"])
+            self.workspace = above
+            return done
+        opens("first", self.ok)
+        said = list(self.said)
+        self.publish(said[0], {**said[1], "editedAt": ago(0), "protocolMessageVersion": 2})
+        self.enter()
+        self.refused("effect", "--intend", "open-pr", "--target", "own", *self.writer())
+        for name in ("first", "second"):
+            self.assertIn(f"the run above, {above.resolve()}, no longer holds openPullRequest", opens(name, self.refused))
+        self.assertFalse(self.ok("next")["authority"]["openPullRequest"])
+        opens("second", self.refused)
+        self.said = [said[0]]
+        self.ask("D3", *S4)
+        self.say("D3", "D3c")
+        opens("second", self.ok)
+        # A lead that cannot read the owner's messages has seen no edit.
+        self.publish(*self.said[:-1], {**self.said[-1], "editedAt": ago(0), "protocolMessageVersion": 2})
+        self.env["ORCHESTRATE_OBSERVATIONS"] = str(self.root / "missing.json")
+        self.ok("sync", *self.writer())
+        opens("third", self.ok)
 
     def test_the_owners_answer_below_counts_whatever_the_run_above_holds(self):
         wider = {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []}
