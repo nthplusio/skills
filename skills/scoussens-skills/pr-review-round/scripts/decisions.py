@@ -1227,19 +1227,20 @@ def unfinished_migration(path):
         records = divided(whole)[1]
     except Refusal:
         return None  # a file that cannot be read has its own repair
-    ledger, name = shlex.quote(str(path)), path.name
+    ledger, name, folder = shlex.quote(str(path)), path.name, record_path(path, "D1").parent
     if all(ident in records and file.read_bytes() == encoded(records[ident]) for ident, file in found.items()):
-        finish = f"decisions.py migrate --ledger {ledger}"
-        if held := [e["id"] for e in whole["entries"] if e["status"] in ACTIVE and claimed(e)]:  # migrate refuses these
-            return (f"a migration stopped part way, and {', '.join(held)} is claimed for sending: delete the D*.json "
-                    f"records in {record_path(path, 'D1').parent}, which hold nothing {name} does not, record the "
-                    f"delivery with shown --where, or reconcile-card while the claiming run is open, then run {finish}")
-        return (f"a migration stopped part way: records are beside {name}, which still holds the ledger. Finish it with "
-                f"{finish}")
-    copy = shlex.quote(str(record_path(path, "D1").with_name("merge-2.json")))
-    return (f"a migration stopped part way: the records beside {name} hold what it does not, as after a merge with a "
-            f"branch that had not migrated. Copy the migrated branch's {name} to {copy}, then run decisions.py migrate "
-            f"--merge {copy} {ledger} --ledger {ledger}, and delete the copy")
+        finish = (f"records are beside {name}, which still holds the ledger. Finish it with decisions.py migrate "
+                  f"--ledger {ledger}")
+    else:
+        copy = shlex.quote(str(folder / "merge-2.json"))
+        finish = (f"the records beside {name} hold what it does not, as after a merge with a branch that had not "
+                  f"migrated. Copy the migrated branch's {name} to {copy}, then run decisions.py migrate "
+                  f"--merge {copy} {ledger} --ledger {ledger}, and delete the copy")
+    if held := [e["id"] for e in whole["entries"] if e["status"] in ACTIVE and claimed(e)]:  # migrate refuses a claim
+        finish = (f"{', '.join(held)} is claimed for sending, so first move the D*.json records out of {folder}, "
+                  "record the delivery with shown --where, or reconcile-card while the claiming run is open, and "
+                  f"put them back. After that: {finish}")
+    return f"a migration stopped part way: {finish}"
 
 
 def save(path, ledger):
