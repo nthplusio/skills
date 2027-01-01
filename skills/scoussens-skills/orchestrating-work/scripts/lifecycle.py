@@ -51,7 +51,7 @@ RENAMED_SEATS = {"worker": "general", "worker_judgment": "judgment", "worker_mec
 AUTHORITATIVE = ("owner-direct", "host-rule")  # channels that can carry authority
 EVIDENCE_ONLY = ("relay", "handoff", "summary", "note", "copied")  # channels that never can
 # Actions that need a grant: determination never stands in for one.
-GUARDED = ("publish", "spend", "disclose", "delete", "change-access", "archive", "push", "open-pr", "transfer",
+GUARDED = ("publish", "spend", "disclose", "delete", "change-access", "archive", "push", "open-pr", "merge", "transfer",
            "monitor", "launch")
 OPEN_STATES = ("working", "idle", "blocked")  # a worker the host shows in one of these is not closed
 WAKE_COLLECT = ("report", "wait")
@@ -274,8 +274,8 @@ def live(grant, at):
 def authorize(principal, action, target, grants, at=None, legacy=None):
     """(allowed, why, grant ID). A live prohibition that covers the action and target wins over every grant.
     principal None accepts a grant from any recorded principal. legacy is the plan's authority, which the
-    owner settled at kickoff: closeWorkers, pushBranches and openPullRequest keep working for runs that
-    record no grants."""
+    owner settled at kickoff: closeWorkers, pushBranches, openPullRequest and mergeStack work without a grant.
+    An expired grant leaves the kickoff answer standing; a revoked one does not."""
     at = at or now()
     matching = [g for g in grants if covers(g["action"], action) and covers(g["target"], target)
                 and (principal is None or g["principal"] == principal)]
@@ -285,16 +285,17 @@ def authorize(principal, action, target, grants, at=None, legacy=None):
     for g in matching:
         if g["effect"] == "allow" and live(g, at):
             return True, f"{g['principal']} granted {action} on {g['target']} ({g['id']})", g["id"]
+    flag = {"archive": "closeWorkers", "push": "pushBranches", "open-pr": "openPullRequest",
+            "merge": "mergeStack"}.get(action)
+    value = (legacy or {}).get(flag)
+    settled = bool(legacy and flag) and (value is True or (flag == "closeWorkers" and value is not False))
     stale = [g for g in matching if g["effect"] == "allow"]
-    if stale:
+    if stale and (not settled or action == "archive" or any(g["revoked"] for g in stale)):
         g = stale[0]
         state = "was revoked" if g["revoked"] else "has expired" if g["validUntil"] else "is not valid yet"
         return False, f"grant {g['id']} for {action} on {g['target']} {state}", None
-    flag = {"archive": "closeWorkers", "push": "pushBranches", "open-pr": "openPullRequest"}.get(action)
-    if legacy and flag:
-        value = legacy.get(flag)
-        if value is True or (flag == "closeWorkers" and value is not False):
-            return True, f"plan.json authority.{flag} allows it", None
+    if settled:
+        return True, f"plan.json authority.{flag} allows it", None
     return False, f"no authenticated grant allows {action} on {target}; hold it and ask the owner", None
 
 
@@ -405,13 +406,18 @@ def complete_view(data, at=None):
 # Operations and receipts
 # --------------------------------------------------------------------------
 
-def intend(data, action, target, grant, at=None, detail=None, commit=None, title=None):
+def intend(data, action, target, grant, at=None, detail=None, commit=None, title=None, source=None, ci=None,
+           base=None):
     """Save the intent of an external effect before it runs. (operation, new). An open operation on the same
     action and target is returned instead of a second one, so a repeated intent never duplicates the effect."""
     if data["epoch"]["needsEntry"]:
         raise LifecycleError("ownership changed since the last entry; run reconcile --entry as the new writer first")
     for op in reversed(data["operations"]):
         if op["action"] == action and op["target"] == target and op["status"] in ("intended", "uncertain", "done"):
+            if source and op.get("source") != source:
+                continue  # Another branch merges into the same one.
+            if base and op.get("base", base) != base:
+                continue  # Another pull request from the same branch.
             if op["status"] == "done" and commit and op.get("commit") and commit != op["commit"]:
                 continue
             if op["status"] == "done" and title and op.get("title") != title:
@@ -420,8 +426,7 @@ def intend(data, action, target, grant, at=None, detail=None, commit=None, title
     op = {"id": short_id("op", action, target, len(data["operations"])), "action": action, "target": target,
           "grant": grant, "detail": detail, "epoch": data["epoch"]["id"], "intendedAt": at or now(),
           "status": "intended", "receipt": None, "note": None}
-    if commit:
-        op["commit"] = commit
+    op.update({key: value for key, value in (("commit", commit), ("source", source), ("ci", ci), ("base", base)) if value})
     data["operations"].append(op)
     return op, True
 
@@ -492,6 +497,11 @@ def unpack_releases(state):
         if slots:
             row["releases"] = slots
     return state
+
+
+def released_handles(rows):
+    """The workers whose witnessed start a lead released without binding it."""
+    return {slot["witnessed"]["handle"] for row in rows for slot in row.get("releases", []) if "witnessed" in slot}
 
 
 class StartIndex:
@@ -629,9 +639,9 @@ class Allocation:
         for key, (name, slot) in list(self.pending.items()):
             row = tasks[name]
             base = attempt_title(run_id, row)
-            if slot["title"] != base and not slot["title"].startswith(base + " r"):
-                # A replacement consumed this attempt. Explicit inactivity frees the
-                # displaced worker's capacity, never its charge against the owner limit.
+            if "witnessed" in slot or slot["title"] != base and not slot["title"].startswith(base + " r"):
+                # A replacement consumed this attempt, or the lead released it. Explicit inactivity frees
+                # the displaced worker's capacity, never its charge against the owner limit.
                 if isinstance(key, str) and key not in index.last_working:
                     self.past.add(key)
                     self.handles.remove(key)
@@ -786,8 +796,12 @@ def reservation_state(data, index, task, reserved, seated, at, known, fit):
             if first:
                 proof["startedAt"] = first["at"]
             for when, inbox in index.inboxes.get(handle, []):
-                if when >= moment(proof["startedAt"]) and state.setdefault("inbox", inbox)["brief"] != inbox["brief"]:
+                if when < moment(proof["startedAt"]):
+                    continue
+                if (kept := state.setdefault("inbox", inbox))["brief"] != inbox["brief"]:
                     state["conflict"] = True
+                else:  # an older release observed the same copy without reading what it assigns
+                    state["inbox"] = {**inbox, **kept}
     if not (settled or handles or len(matches) > 1 or matches and not seated):
         return state
     source = claim["id"] if settled else proof["observation"] if proof else title
@@ -919,7 +933,9 @@ def reconcile(records, data, at=None):
     settling = set()
     for handle, (name, slot) in records["detached"].items():
         known.add(handle)
-        why = (f"{handle} started under `{slot['title']}`. Restore the original plan and preserve its result. "
+        why = (f"{handle} still works under `{slot['title']}`, a title you released. Observe it inactive before "
+               "retrying. Do not launch again." if "witnessed" in slot else
+               f"{handle} started under `{slot['title']}`. Restore the original plan and preserve its result. "
                "If a replacement took this attempt, observe the original inactive before retrying. Do not launch again.")
         flag("detached-launch", task=name, handle=handle, why=why)
         holds.append({"task": name, "handle": handle, "why": why})
@@ -1069,7 +1085,9 @@ def reconcile(records, data, at=None):
                              if a["latest"] and not a["running"] and not a["closed"] and a["term"] == "delegate"
                              and not archived_in(observed.get(a["handle"]))}
                             | {a["handle"] for a in records["adopted"]
-                               if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running)
+                               if not a["closed"] and not archived_in(observed.get(a["handle"]))}) - running
+                           # A released worker still seen working is counted as reserved, not as finished.
+                           - {h for h, (_, slot) in records["detached"].items() if "witnessed" in slot})
     open_workers = sorted({a["handle"] for a in records["attempts"]
                            if a["term"] == "delegate" and not a["closed"] and a["latest"]
                            and not archived_in(observed.get(a["handle"]))}

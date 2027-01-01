@@ -135,8 +135,47 @@ class Checks(FormsTest):
                 reason = base.sentence(30)
                 path.write_text(path.read_text().replace("Seeded.", reason))
                 self.ok("render")
-                self.assertIn(f" {reason}\n", self.card("D3"))
+                # A version 8 record holds the reason alone, which the card prints as a sentence.
+                self.assertIn(f" {reason if version == 7 else reason.capitalize()}\n", self.card("D3"))
                 self.assertNotIn("would refuse", self.ok("check").out)
+
+    def test_an_option_carries_only_a_grant_its_own_text_names(self):
+        self.start(8)
+
+        def form(text="Push release/2 to the shared remote.", **grant):
+            return {**FILLED["approval"], "options": [
+                {"text": text, "grant": {"action": "push", "target": "release/2", **grant}}, {"text": "Hold."}]}
+
+        for changed, why in ((form(action="deploy"), "options[0].grant.action must be one of"),
+                             (form(action="*"), "options[0].grant.action must be one of"),
+                             (form(action="transfer"), "options[0].grant.action must be one of"),
+                             (form(recipient="lead-2"), "options[0].grant.recipient is not a known field"),
+                             (form(target=""), "options[0].grant.target is required"),
+                             (form(target="release/2 main"), "options[0].grant.target must be one name"),
+                             (form(target="main"), "options[0].grant.target is main"),
+                             (form(target="*", text="Push * now."), "options[0].grant.target must be one name"),
+                             (form(target="release/*", text="Push release/* now."), "options[0].grant.target must be one name"),
+                             (form(target="release/?", text="Push release/? now."), "options[0].grant.target must be one name"),
+                             (form(target="release"), "options[0].grant.target is release"),
+                             (form(target="release/2", text="Push release/2.1 now."), "options[0].grant.target is release/2"),
+                             (form(until="tomorrow"), "options[0].grant.until must be a time"),
+                             (form(until="2026-01-01T00:00:00Z"), "options[0].grant.until has passed")):
+            with self.subTest(changed["options"][0]):
+                before = self.ledger.with_suffix("").stat().st_mtime_ns
+                self.refused(self.submit(changed), why)
+                self.assertEqual(self.ledger.with_suffix("").stat().st_mtime_ns, before)
+        plain = self.saved(form())
+        self.assertIn("(a) Push release/2 to the shared remote. Allows push on `release/2` until you revoke it.\n", self.card(plain))
+        dated = self.saved(form(text='Push "release/2".', until="2999-01-01T00:00:00Z"))
+        self.assertIn("Allows push on `release/2` until 2999-01-01T00:00:00Z.\n", self.card(dated))
+        self.assertEqual(json.loads(self.ok("new", "--from", dated).out)["options"][0]["grant"],
+                         {"action": "push", "target": "release/2", "until": "2999-01-01T00:00:00Z"})
+
+    def test_a_version_7_ledger_takes_no_grant(self):
+        self.start(7)
+        form = {**FILLED["approval"], "options": [{"text": "Delete old.", "grant": {"action": "delete", "target": "old"}},
+                                                  {"text": "Hold."}]}
+        self.refused(self.submit(form), "no place for grant; run migrate first")
 
     def test_letters_are_refused_only_where_they_can_mean_an_option(self):
         self.start(8)
@@ -499,6 +538,57 @@ class Version7(FormsTest):
             self.refused(self.run_cli("answer", "D2", "--source", "owner", "--where", "message 2", "--ruling", "D2b", *flags),
                          flags[0], "migrate")
         self.assertEqual(self.files(), before)
+
+class Reason(FormsTest):
+    """The reason on the recommended option prints as its own sentence after the option's."""
+
+    def line(self, version, reason):
+        then = " Reports are incomplete for a week." if version == 7 else ""  # one string holds the option there
+        return f"**Recommendation:** (b) Ship now and backfill next week.{then} {reason}\n"
+
+    def reasoned(self, because):
+        form = self.choice()
+        form["options"][1]["recommended"] = {"because": because}
+        return self.saved(form)
+
+    def test_a_clause_is_printed_as_a_sentence_and_a_name_keeps_its_spelling(self):
+        for version in (7, 8):
+            self.start(version)
+            for given, printed in (("their results are kept", "Their results are kept."),
+                                   ("it's cheaper;", "It's cheaper."),
+                                   ("iPhone users keep it", "iPhone users keep it."),
+                                   ("decisions.py stays as it is", "decisions.py stays as it is."),
+                                   ('the owner said "no."', 'The owner said "no."'),
+                                   ("Can anything be lost?", "Can anything be lost?")):
+                with self.subTest(version=version, given=given):
+                    ident = self.reasoned(given)
+                    self.assertIn(self.line(version, printed), self.card(ident))
+                    self.answer(ident, f"{ident}b")  # a later save keeps what the form gave
+                    if version == 8:
+                        self.assertEqual(self.record(ident)["ask"]["options"][1]["recommended"], {"because": given})
+                        written = json.loads(self.ok("new", "--from", ident).out)
+                        self.assertEqual(written["options"][1]["recommended"], {"because": given})
+
+    def test_a_shown_card_reads_the_same_after_later_saves(self):
+        self.start(8)
+        ident = self.reasoned("their results are kept")
+        self.ok("shown", ident, "--where", "reply 1")
+        card = self.card(ident)
+        self.ok("answer", ident, "--ruling", f"{ident}b")  # the save rebuilds the record from the printed card
+        self.assertEqual(self.card(ident), card)
+
+    def test_migrate_prints_each_card_as_it_read_before(self):
+        self.start(7)
+        self.reasoned("their results are kept")
+        self.reasoned("Seeded.")
+        self.ledger.write_text(self.ledger.read_text().replace("Seeded.", "as an earlier script wrote it"))
+        self.ok("render")
+        self.ok("shown", "D2", "D3", "--where", "reply 1")
+        cards = [self.card("D2"), self.card("D3")]
+        self.assertIn(self.line(7, "as an earlier script wrote it"), cards[1])
+        self.ok("migrate")
+        self.assertEqual([self.card("D2"), self.card("D3")], cards)
+
 
 class AddIsGone(FormsTest):
     def test_add_names_the_form_commands_and_saves_nothing(self):

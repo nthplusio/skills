@@ -147,7 +147,7 @@ class UpgradeNumbered(test_intake.HistoricalCards):
         self.observe()
         for source, words in (("ignored", "a"), ("bare", "b"), ("M-original", "All recommended")):
             why = self.refused("reply-card", "--source-ref", source, "--principal", "owner", "--text", words, *self.writer())
-            self.assertIn("one button" if words == "All recommended" else "card number", why)
+            self.assertIn("one ready-made reply" if words == "All recommended" else "card number", why)
         self.assertEqual([(r["id"], r["part"]) for r in json.loads(self.lookup().stdout) if r["kind"] == "ruling"],
                          [("bare", "D1"), ("M-original", "D2")])
         self.ok("link-ruling", "--decision", "D1", "--purpose", "design", "--part", "D1",
@@ -489,7 +489,8 @@ class Upgrade(base.Workspace):
         question = "When should it ship?"
         first = ("add", "--question", question, *OLD_FIELDS) if self.legacy else base.asked(question)
         # An earlier skill left a version 7 ledger, and today's would start at version 8 where history is missing.
-        base.keep_version_7(first, self.ledger)
+        if not self.legacy:
+            base.keep_version_7(self.ledger)
         self.decision(*first, skill=self.old)
         self.cli("init", self.workspace, "--writer", "lead", "--root", self.root, "--watchdog", skill=self.old)
         self.write("review-decisions", "--impact", "Record the basis", "--area", "A1", "settled", "Use the same format",
@@ -517,7 +518,7 @@ class Upgrade(base.Workspace):
         return proc.stderr if code else json.loads(proc.stdout)
 
     def decision(self, *args, skill=base.SKILL):
-        done = self.cli(*base.on_form(args), "--ledger", self.ledger, script="decisions", skill=skill, code=None)
+        done = self.cli(*args, "--ledger", self.ledger, script="decisions", skill=skill, code=None)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def write(self, command, *argv, skill=base.SKILL, code=0):
@@ -549,7 +550,7 @@ class Upgrade(base.Workspace):
         self.assertFalse(inspected["amp"]["ok"])
         faults = self.cli("resume", *self.common, env={"ORCHESTRATE_RUN_PY": str(old)})["faults"]
         self.assertIn("run helper", str(faults))
-        self.assertIn("Amp hook", str(faults))
+        self.assertIn("installed plugin hook", str(faults))
         hook.unlink()
         self.assertTrue(self.recover("binding")["ok"])
         self.assertFalse(self.recover("migrate")["migrationRequired"])
@@ -599,8 +600,8 @@ class Upgrade(base.Workspace):
         if self.legacy:
             self.assertIn("Confirm the former launch limit", self.refused(*args))
         for day in (15, 16):
-            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
-                          "--ruling", "Two across the goal", "--at", f"2026-12-{day}T12:00:00Z")
+            self.decision(*base.imported("Launch ceiling?", "Two across the goal", where=f"owner message {day}",
+                                         at=f"2026-12-{day}T12:00:00Z"))
         self.link_answer("D2", "budget", ceiling=2)
         self.write("budget", "--decision", "D2", "--ceiling", 2)
         self.original("owner message 15", "ruling", "Only one start", at="2026-12-15T12:00:00Z",
@@ -618,8 +619,8 @@ class Upgrade(base.Workspace):
 
     def test_ceiling_counts_starts_and_reservations_in_successor_runs(self):
         self.recover("migrate", *self.apply)
-        self.decision("import", "--kind", "ask", "--question", "How many launches?", "--where", "owner message",
-                      "--ruling", "Two across the goal", "--at", "2026-12-15T12:00:00Z")
+        self.decision(*base.imported("How many launches?", "Two across the goal", where="owner message",
+                                     at="2026-12-15T12:00:00Z"))
         self.assertIn("answered", self.write("budget", "--decision", "D1", "--unlimited", code=1))
         self.link_answer("D2", "budget", ceiling=2)
         budget = self.write("budget", "--decision", "D2", "--ceiling", 2)["launchBudget"]
@@ -653,8 +654,8 @@ class Upgrade(base.Workspace):
         self.assertEqual(refreshed["policyHistory"][-1]["settings"], frozen["settings"])
         self.assertEqual(refreshed["settings"]["sources"]["limits.dispatches"], "repository")
         for day, answer in ((15, "Up to three"), (16, "Remove the limit")):
-            self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", f"owner message {day}",
-                          "--ruling", answer, "--at", f"2026-12-{day}T12:00:00Z")
+            self.decision(*base.imported("Launch ceiling?", answer, where=f"owner message {day}",
+                                         at=f"2026-12-{day}T12:00:00Z"))
         self.link_answer("D2", "budget", ceiling=3)
         self.write("budget", "--decision", "D2", "--ceiling", 3)
         self.assertIn("new ruling", self.write("budget", "--decision", "D2", "--unlimited", code=1))
@@ -666,8 +667,8 @@ class Upgrade(base.Workspace):
         self.original("owner message 16", "ruling", "Keep the limit", at="2026-12-16T12:00:00Z",
                       purpose="budget", ceiling=3, revision="v2")
         self.assertIn("D3", self.ok("next")["launchBudget"]["reason"])
-        self.decision("import", "--kind", "ask", "--question", "Launch ceiling?", "--where", "owner message 17",
-                      "--ruling", "Review later", "--at", "2026-12-17T12:00:00Z")
+        self.decision(*base.imported("Launch ceiling?", "Review later", where="owner message 17",
+                                     at="2026-12-17T12:00:00Z"))
         self.link_answer("D4", "budget")
         self.write("budget", "--decision", "D4", "--unlimited", code=1)
         history = json.loads(self.goal.read_bytes())["launchPolicy"]

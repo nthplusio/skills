@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_operations import ENV, FIT
-from test_run import DECISIONS, SCRIPT, asked, keep_version_7, task
+from test_run import DECISIONS, SCRIPT, as_recorded, asked, task
 import test_denials
 import test_operations
 import test_planning
@@ -49,7 +49,6 @@ class Launches(GoalRuns):
         return refusal and refusal.get("kind", refusal["message"])
 
     def ask(self, *blocks):
-        keep_version_7(("submit",), self.root / ".nthplusio-skills/decisions.json")
         done = subprocess.run([sys.executable, "-B", str(DECISIONS), *asked("Which branch?", blocks=blocks),
                                "--ledger", str(self.root / ".nthplusio-skills/decisions.json")],
                               env=self.env, capture_output=True, text=True)
@@ -164,10 +163,12 @@ class Scope(Launches):
         self.ask("demo/dates")
         self.ok("review-decisions", "--impact", "Nothing decided yet", "--area", "R1", "settled",
                 "Neither source provides a reliable date")
+        ledger = self.root / ".nthplusio-skills/decisions.json"
         for args in (("shown", "D1", "--where", "reply 1"),
                      ("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "Use main")):
-            subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger",
-                            self.root / ".nthplusio-skills/decisions.json"], env=self.env, check=True, capture_output=True)
+            for command in as_recorded(ledger, args):
+                subprocess.run([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger], env=self.env,
+                               check=True, capture_output=True)
         self.link_answer("D1", "design")
         self.assertEqual((self.kind("dates"), self.kind("other")), ("decision-review", None))
 

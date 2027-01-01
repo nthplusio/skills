@@ -19,6 +19,15 @@ def revision(entry):
 
 def refresh(run, proof):
     permission = proof["permission"]
+    if proof["host"] == intake.LEDGER:
+        entry = quality.entry(run.ledger, permission["decision"])
+        if not intake.takes_leads_word(run):
+            fault = intake.adapter_fault(run)
+            raise Refusal("This ruling rests on the lead's word, which this run does not take. "
+                          + (f"{fault}." if fault else "Link the owner's original."))
+        if not entry or not entry["ruling"]:
+            raise Refusal("Restore the ledger's ruling or ask for a new decision.")
+        return intake.ledger_proof(run, entry, proof["author"], proof["conversation"], proof["part"], proof["source"])
     if "ampStamp" in permission:
         key = permission["decision"]
         entry = quality.entry(run.ledger, key)
@@ -31,7 +40,7 @@ def refresh(run, proof):
                                    recorded=permission)
         if intake.recorded_view.get():
             if run.lead.get("ampReplies", {}).get(proof["source"]) != permission["ampStamp"]:
-                raise Refusal("Run resume and reconcile the original Amp answer.")
+                raise Refusal("Run resume and reconcile the original answer.")
             if run.lead.get("cursors", {}).get("lead", {}).get("gap"):
                 raise intake.LeadGap("The record of the lead's messages is incomplete, so recorded answers can't be "
                                      "rechecked. Run intake-sync --role lead.")
@@ -56,11 +65,13 @@ def current_permission(run, proof):
 def queue(run, scoped, ids, ready, held):
     goal = getattr(run, "goal", {})
     claims = getattr(run, "lead", {}).get("presentations", [])
-    pending = [c for c in claims if c["state"] == "claimed"]
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    # A card since replaced or withdrawn waits for no receipt.
+    over = {key for key, e in entries.items() if e["status"] in ("superseded", "withdrawn")}
+    pending = [c for c in claims if c["state"] == "claimed" and c["decision"] not in over]
     reconcile = [c for c in pending if c["goal"] == goal.get("id") and c["run"] == run.workspace.name]
     occupied = {c["decision"] for c in pending}
     cards = {key: revision(e) for key, e in scoped.items() if e["status"] in decisions.ACTIVE}
-    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
     # Claims can hold a place in the conversation, never add a candidate to the current plan.
     delivered = set()
     for c in claims:
@@ -145,20 +156,25 @@ def claim(run, args):
                       f"{'; '.join(obstacles(run, view, refused))}. Inspect existing claims before resending")
     if not decisions.publication_status(run.ledger, run.ledger_file)["ready"]:
         raise Refusal("publish the current decision page before claiming a card")
-    if args.role == "lead" and intake.lead_host(run) and view["askNext"] in args.decision:
-        key = view["askNext"]
-        entry = quality.entry(run.ledger, key)
-        place = next((p for p in decisions.ranked(run.ledger, run.ledger_file) if p["id"] == key), None)
-        detail = decisions.notes_shown(run.ledger, run.ledger_file, entry)
-        body = "\n".join(decisions.card_lines(entry, detail, place=place))
-        try:
-            amp_cards.check_card(body)
-            if not amp_cards.matches(entry, body):
-                raise Refusal("ambiguous card heading")
-        except Refusal as error:
-            raise Refusal(f"{key}: the recorder cannot read the card: {error}. Simplify the Markdown on the form "
-                          f"decisions.py new --from {key} prints, save it with decisions.py edit {key} FILE, render and "
-                          "publish again, then retry claim-card.") from error
+    if args.role == "lead" and intake.lead_host(run):
+        places = {p["id"]: p for p in decisions.ranked(run.ledger, run.ledger_file)}
+        for key in args.decision:  # a claim locks the words, so refuse what no receipt could later confirm
+            entry = quality.entry(run.ledger, key)
+            detail = decisions.notes_shown(run.ledger, run.ledger_file, entry)
+            body = "\n".join(decisions.card_lines(entry, detail, place=places.get(key)))
+            try:
+                if entry["kind"] == "ask":
+                    amp_cards.check_card(body)
+                    readable = amp_cards.matches(entry, body)
+                else:
+                    amp_cards.check_card(body, choices_only=True)
+                    readable = amp_cards.shows_line(entry, body)
+                if not readable:
+                    raise Refusal("ambiguous card heading or line")
+            except Refusal as error:
+                raise Refusal(f"{key}: the recorder cannot read the card: {error}. Simplify the Markdown on the form "
+                              f"decisions.py new --from {key} prints, save it with decisions.py edit {key} FILE, render "
+                              "and publish again, then retry claim-card.") from error
     destination = run.lead["handle"]
     presenter_host = None
     if args.role != "lead":
@@ -210,15 +226,41 @@ def reconcile(run, args):
     if not item:
         raise Refusal("inspect the original claim in its run")
     entry = quality.entry(run.ledger, item["decision"])
-    if item["state"] != "claimed" and item["receipt"] != args.receipt:
+    waiting = ("claimed", "refused")  # a refused display can still be followed by one that counts
+    if item["state"] not in waiting and item["receipt"] != args.receipt:
         raise Refusal("this claim already has a receipt")
+    if item["state"] == "refused" and (later := [c for c in claims[claims.index(item) + 1:]
+                                                 if c["decision"] == item["decision"]]):
+        raise Refusal(f"{item['decision']} was claimed again; reconcile claim {later[-1]['id']}")
     if item["state"] == "absent" or (item["state"] == "delivered" and entry and decisions.delivered(entry)):
         return item
-    host = intake.adapter(run)
+    host = ({"host": intake.LEDGER, "deliveries": [intake.listed(item, args.receipt)]} if intake.takes_leads_word(run)
+            else intake.adapter(run))
     matches = [r for r in host.get("deliveries", []) if r.get("id") == args.receipt]
-    if ("ampTimeline" in host and item["destination"] == run.lead["handle"] and entry
-            and item["card"] == revision(entry) and entry["kind"] == "ask"):
-        timeline = host["ampTimeline"]
+    timeline, shown_at = host.get("ampTimeline"), None
+    readable = timeline and item["destination"] == run.lead["handle"] and entry and item["card"] == revision(entry)
+    if readable and args.receipt == intake.NEVER_SENT and not matches and run.meta.get("reader"):
+        matches = [intake.listed(item, args.receipt)]  # the conversation is the listing, and is checked as one below
+    if not readable:
+        pass  # only an adapter's delivery listing can speak for this claim
+    elif any(r.get("state") == "absent" for r in matches):
+        # A listing may release a claim only when the conversation shows nothing since it.
+        seen = (amp_cards.displays(timeline, entry["id"], item["at"]) if entry["kind"] == "ask" else
+                [ref for ref, at, _ in amp_cards.exact_lines(timeline, {entry["id"]: entry})
+                 if intake.moment(at) >= intake.moment(item["at"])])
+        if seen:
+            shown = "card" if entry["kind"] == "ask" else "line"
+            raise Refusal(f"{entry['id']}: {seen[-1]} shows the {shown}, so the claim was not absent; reconcile that message")
+    elif entry["kind"] == "ask":
+        if why := amp_cards.refused_display(timeline, entry, args.receipt, item["at"]):
+            item.update(state="refused", receipt=args.receipt, host=host["host"], refused=why)
+            intake.save(run, "refused-delivery")
+            again = (f"its number now has two wordings, so change a field on the form decisions.py new --from "
+                     f"{entry['id']} prints, save it with decisions.py replace {entry['id']} FILE and claim the new "
+                     "number" if amp_cards.reworded(timeline, entry) else
+                     "claim it again and send the exact card in a plain message")
+            raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {why}. No display since the claim counts, so "
+                          f"it is settled as not delivered: {again}.")
         card = timeline["latest"].get(entry["id"])
         reason = timeline["refused"].get(args.receipt)
         if not card or card[0] != args.receipt:
@@ -231,8 +273,12 @@ def reconcile(run, args):
         if reason:
             raise Refusal(f"{entry['id']}: {host['host']} refused delivery: {reason}. Inspect the original and "
                           f"{intake.LOOKUP[host['host']][0]}; do not resend.")
+        shown_at = card[1]
+    else:
+        shown_at = amp_cards.line_receipt(timeline, entry, args.receipt, item["at"])
+    if shown_at:
         matches = [{"id": args.receipt, "where": args.receipt, "claim": item["id"], "to": item["destination"],
-                    "card": item["card"], "at": card[1], "state": "delivered"}]
+                    "card": item["card"], "at": shown_at, "state": "delivered"}]
     if (item.get("host") not in (None, host["host"]) or len(matches) != 1 or not intake.text(args.receipt)
             or matches[0].get("claim") != item["id"]
             or matches[0].get("to") != item["destination"] or matches[0].get("card") != item["card"]
@@ -241,7 +287,7 @@ def reconcile(run, args):
         raise Refusal("inspect the claimed destination for a matching delivery or confirmed absence; do not resend")
     receipt = matches[0]
     if (item.get("observedReceipt", intake.digest(receipt)) != intake.digest(receipt)
-            or (item["state"] != "claimed" and receipt["state"] != item["state"])):
+            or (item["state"] not in waiting and receipt["state"] != item["state"])):
         raise Refusal("reconcile the conflicting receipt before proceeding")
     if receipt["state"] == "absent":
         if receipt.get("complete") is not True or any(d.get("claim") == item["id"] and d.get("state") == "delivered"
@@ -286,7 +332,13 @@ def verify_reply(run, entry, proof):
 
 
 def reply(run, args):
-    host = intake.adapter(run)
+    try:
+        host = intake.adapter(run)
+    except Refusal:
+        if not intake.takes_leads_word(run):
+            raise
+        raise Refusal("nothing here can show the owner's reply. Record their words with decisions.py answer or veto, "
+                      "then run link-ruling --purpose design") from None
     if "ampTimeline" in host and args.conversation in (None, run.lead["handle"]):
         proof = amp_cards.proof(run, host, args.source_ref, args.principal, part=args.part, words=args.text)
     else:

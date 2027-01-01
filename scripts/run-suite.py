@@ -87,13 +87,22 @@ def cache_commands(scripts, cache, commands):
     fork_cli.install(scripts, commands)
 
 
-def parallel(tests, scripts, workers, commands):
+def grouped(tests):
+    """Tests that must share a process, in the order to start them. Every CI shard computes the same order."""
     groups = defaultdict(list)
     for test in tests:
         module = sys.modules[type(test).__module__]
         # Never split shared setup, teardown or cleanups across processes.
         shared = hasattr(module, 'setUpModule') or hasattr(module, 'tearDownModule')
         groups[module if shared else type(test)].append(test)
+
+    def priority(group):
+        return getattr(type(group[0]), 'long_running', False), len(group)
+
+    return sorted(groups.values(), key=priority, reverse=True)
+
+
+def parallel(groups, scripts, workers, commands):
     with tempfile.TemporaryDirectory() as cache:
         # The prefix also redirects the standard library's bytecode lookup.
         subprocess.run([sys.executable, '-X', f'pycache_prefix={cache}', '-c',
@@ -103,15 +112,12 @@ def parallel(tests, scripts, workers, commands):
         for path in scripts.glob('*.py'):
             py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
         with ProcessPoolExecutor(workers, initializer=cache_commands, initargs=(scripts, cache, commands)) as pool:
-            def priority(group):
-                return getattr(type(group[0]), 'long_running', False), len(group)
-
-            pending = [pool.submit(run, unittest.TestSuite(group)) for group in sorted(groups.values(), key=priority, reverse=True)]
+            pending = [pool.submit(run, unittest.TestSuite(group)) for group in groups]
             for future in as_completed(pending):
                 yield future.result()
 
 
-def main(directory, output, workers):
+def main(directory, output, workers, shard=None):
     # Match python3 -m unittest's import root before discovery adds evals/.
     if not getattr(sys.flags, 'safe_path', False):
         sys.path[0] = str(Path.cwd())
@@ -124,8 +130,18 @@ def main(directory, output, workers):
     print(f'{directory}: discovered {len(tests)} tests', flush=True)
     scripts = Path(directory).parent / 'scripts'
     commands = {name for test in tests for name in getattr(sys.modules[type(test).__module__], 'FORK_COMMANDS', ())}
+    elsewhere = []
     if workers and not loader.errors:
-        batches = parallel(tests, scripts, workers, commands)
+        groups = grouped(tests)
+        if shard:
+            number, count = map(int, shard.split('/'))
+            mine = groups[number - 1::count]
+            expected = Counter(test.id() for group in mine for test in group)
+            # Name the tests left to other shards, so the merge can prove that each one ran.
+            elsewhere = [{'id': test.id(), 'outcome': 'otherShard', 'durationMs': None}
+                         for index, group in enumerate(groups) if index % count != number - 1 for test in group]
+            groups = mine
+        batches = parallel(groups, scripts, workers, commands)
     else:
         if workers is not None:
             fork_cli.install(scripts, commands)
@@ -139,7 +155,7 @@ def main(directory, output, workers):
     finally:
         actual = Counter(row['id'] for row in rows)
         rows.extend({'id': name, 'outcome': 'missing', 'durationMs': None} for name in (expected - actual).elements())
-        Path(output).write_text(json.dumps(rows))
+        Path(output).write_text(json.dumps(rows + elsewhere))
     actual = Counter(row['id'] for row in rows if row['outcome'] != 'missing')
     if actual != expected:
         sys.exit(f'Missing tests: {expected - actual}; extra tests: {actual - expected}')
@@ -148,4 +164,4 @@ def main(directory, output, workers):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1], sys.argv[2], None if sys.argv[3] == '--serial' else int(sys.argv[3])))
+    sys.exit(main(sys.argv[1], sys.argv[2], None if sys.argv[3] == '--serial' else int(sys.argv[3]), *sys.argv[4:]))

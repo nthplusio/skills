@@ -21,7 +21,7 @@ import tempfile
 
 from test_acceptance import GoalRuns, WORKER
 import test_continuation
-from test_run import SCRIPT, task
+from test_run import SCRIPT, imported, task
 
 
 CLOCK = """
@@ -307,8 +307,8 @@ class Preflight(GoalRuns):
         self.enter()
         self.ok("adopt", "--handle-id", "T-old", "--note", "Retain the prior finding")
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        test_continuation.Checkpoint.decide(self, "import", "--kind", "ask", "--question", "Launch ceiling?",
-                                            "--where", "owner-1", "--at", "2026-01-01T12:00:00Z", "--ruling", "One start")
+        test_continuation.Checkpoint.decide(self, *imported("Launch ceiling?", "One start", where="owner-1",
+                                                                     at="2026-01-01T12:00:00Z"))
         self.link_answer("D1", "budget", ceiling=1)
         self.ok("budget", "--decision", "D1", "--ceiling", 1, *self.writer())
         worker = {**WORKER, "handle": "T-old", "archived": False, "routes": ["transfer"], "collect": ["report"]}

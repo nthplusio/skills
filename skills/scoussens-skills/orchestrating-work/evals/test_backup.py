@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from test_run import DECISIONS, SCRIPT, Repository, asked, decided, keep_version_7
+from test_run import DECISIONS, SCRIPT, Repository, as_recorded, asked, decided
 import test_workspace
 
 
@@ -33,9 +33,9 @@ class Backup(Repository):
         config.write_text(json.dumps(settings))
 
         def decide(*args):
-            keep_version_7(args, self.root / ".nthplusio-skills/decisions-demo.json")
-            subprocess.run([sys.executable, "-B", DECISIONS, *args], cwd=self.root,
-                           env=self.env, check=True, capture_output=True)
+            for command in as_recorded(self.root / ".nthplusio-skills/decisions-demo.json", args):
+                subprocess.run([sys.executable, "-B", DECISIONS, *command], cwd=self.root,
+                               env=self.env, check=True, capture_output=True)
 
         decide(*asked("Which date?", blocks=["demo/dates"]))
         decide(*asked("Other run?", blocks=["other/dates"]))

@@ -18,8 +18,8 @@ could sit in an older record to its state here.
 
 ## Bring one question to the owner
 
-1. Run `list` and read the open asks and rulings, so you never ask again what
-   is open or answered.
+1. Run `summary` and `find <words> --all`, with words for the topic at hand, so
+   you never ask again what is open or answered.
 2. `new --template choice` prints a form. Fill `question`, `why`, `now`, one
    `options` entry per real alternative (`text` and `then`, without a letter),
    `recommended` on one, and `blocks` with each thing it holds up:

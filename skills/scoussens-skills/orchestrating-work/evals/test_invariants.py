@@ -23,7 +23,7 @@ from test_acceptance import GoalRuns, HANDOFF, WORKER
 from test_denials import OWNER
 from test_operations import ENV, FIT
 import test_reviews
-from test_run import SCRIPT, decided, task, keep_version_7, on_form
+from test_run import SCRIPT, decided, imported, task
 
 
 def sequence(seed):
@@ -130,9 +130,7 @@ class Machine(GoalRuns):
         ref = f"owner-{number}"
         at = f"2026-01-0{number}T12:00:00Z"
         words = f"Limit starts to {count}"
-        keep_version_7(("import",), self.ledger)
-        cli(*on_form(["import", "--kind", "ask", "--question", "Starts?", "--at", at, "--where", ref, "--ruling", words,
-                      "--ledger", self.ledger]), main=decisions.main)
+        cli(*imported("Starts?", words, where=ref, at=at), "--ledger", self.ledger, main=decisions.main)
         self.original(ref, "ruling", words, at=at, purpose="budget", ceiling=count)
         self.write_cmd("link-ruling", "--source-ref", ref, "--principal", "owner", "--purpose", "budget",
                        "--decision", f"D{number}")
@@ -599,8 +597,8 @@ class ReviewMachine(Machine):
             m.stale = bool(m.delivered)
         elif event == "amend":
             words = "Compare dates in local time"
-            cli(*on_form(["import", "--kind", "ask", "--question", "Which dates?", "--at", "2026-01-01T00:00:00Z",
-                          "--where", "owner", "--ruling", words, "--ledger", self.ledger]), main=decisions.main)
+            cli(*imported("Which dates?", words, where="owner", at="2026-01-01T00:00:00Z"), "--ledger", self.ledger,
+                main=decisions.main)
             self.link_answer("D2", criterion="R1")
             self.write_cmd("amend", "--criterion", "R1", "--decision", "D2", "--text", words, main=quality.main)
             path = self.workspace / "plan.json"

@@ -16,12 +16,13 @@ from persistence import Refusal
 
 CONFIRM = ("Show the current card and ask for a fresh direct reply without other instructions. "
            "Ask for the card number and letter, such as D7a. For a launch limit, show a new launch card "
-           "and offer the exact option as a button, including its number, letter and goal ID.")
+           "and offer the exact option as a ready-made reply, including its number, letter and goal ID.")
 REQUIREMENT_FORM = ("Ask 'Change requirement R1 in run <workspace> for goal <goal-id>?' with the options 'Keep: ' and the current "
                     "sentences, then 'Change to: ' and the new ones or 'Retire all of R1.' To add one, ask 'Add a requirement "
                     "to run <workspace> for goal <goal-id>?' with 'Add: ' and its text, and 'Add nothing.' Submit it on the "
                     "approval form with no then.")
 HEADING = re.compile(r"^\*\*(D[1-9][0-9]*)\. ", re.M)
+DECIDED = re.compile(r"^- \*\*(D[1-9][0-9]*)\.\*\* .*$", re.M)  # the one line of a choice made without asking
 FIELD = re.compile(r"\W*(?:Recommendation|Options|Holding up|Why it's asked|Now|Example):", re.I)
 DISPLAY = re.compile(r"\W*(D[1-9][0-9]*)(?![a-z0-9])", re.I)
 # A lettered choice inside a sentence. Past (d), a word before it makes it a plural, as in "file(s)".
@@ -39,6 +40,7 @@ LETTER = r"(?:option\s+)?(?:\(([a-z])\)|([a-z]))"  # a card says how many of the
 CHOICE = re.compile(r"D?([1-9][0-9]*)\s*(?:[:=.-]\s*)?" + LETTER, re.I)
 BUTTON_CHOICE = re.compile(r"(?<!\w)" + CHOICE.pattern + r"(?!\w)", re.I)
 DONE = re.compile(r"D([1-9][0-9]*) (?:is )?done\.?", re.I)
+VETO = re.compile(r"veto D([1-9][0-9]*)\.?", re.I)
 COMMAND = re.compile(r"\b(?:(?:Allow|Deny) \S+ on \S+ for goal|Revoke \S+ for goal|(?:Pause|Resume|Cancel) goal) ")
 SEPARATOR = re.compile(r"(?:\s*[,;.]\s*(?:and\s+)?|\s+(?:and\s+)?)", re.I)
 LIMIT = "Worker start limit for goal "
@@ -163,9 +165,10 @@ def check_tildes(lines, protected):
                 opened.setdefault(marker, i)
 
 
-def check_card(body):
-    """Check the complete Markdown, both before claiming and on receipt. Never quote refused text."""
-    if not HEADING.search(body):
+def check_card(body, *, choices_only=False):
+    """Check the complete Markdown, both before claiming and on receipt. Never quote refused text. With choices_only
+    the message is read for its lines of choices made without asking, which need no card heading."""
+    if not choices_only and not HEADING.search(body):
         raise Refusal("missing or malformed card heading")
     prose, marker, buttons = body.partition(BUTTONS)
     if marker:
@@ -211,7 +214,7 @@ def check_card(body):
             raise Refusal("decision text may continue a list; separate it with a blank line")
         if HEADING.match(line):
             in_card = True
-        if in_card or line.startswith(("- **Priority:**", "- **Answer first:**", "- **Detail:**", "- **Card as first shown:**")):
+        if in_card or choices_only and DECIDED.match(line) or line.startswith(("- **Priority:**", "- **Answer first:**", "- **Detail:**", "- **Card as first shown:**")):
             protected.add(i)
         if line.startswith("- **Holding up:** "):
             in_card = False
@@ -320,6 +323,7 @@ def wordings(body, keys):
 def timeline(messages, ids, owner, thread, silent_calls=()):
     """Snapshot the last possible display per ID at each answer. A refusal replaces evidence, too."""
     cards, replies, latest, prior, refused = [], {}, {}, {}, {}
+    said = {}  # every message of the lead's, with its choice lines and why they cannot be read
     first, conflicts = {}, set()
     history = hashlib.sha256()
     # Older receipts counted some newly readable displays as breaks, even before unrelated answers.
@@ -346,6 +350,16 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
             body = "\n".join(b["text"] for b in text if intake.text(b.get("text")))
             raw = "\n".join([body, *(b for b in blocks if isinstance(b, str))])
             keys = list(possible_headings(raw))
+            if intake.text(ref):
+                lines = [(m[1], m[0]) for m in DECIDED.finditer(body.partition(BUTTONS)[0])]
+                unreadable_because = None
+                if lines:  # read apart from the question cards, whose evidence these lines never change
+                    try:
+                        check_message(message, ids, text, owner)
+                        check_card(body, choices_only=True)
+                    except Refusal as error:
+                        unreadable_because = str(error)
+                said[ref] = (at, lines, unreadable_because, keys)
         try:
             # A recognized resume pointer is context, not part of the owner's answer.
             check_message(message, ids, text if role == "assistant" else blocks[:1], owner)
@@ -391,7 +405,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
         if role == "user" and unedited(message, thread):
             words = blocks[0].get("text")
             if intake.text(words) and not words.startswith(("[orchestrating-work:watchdog]", "Orchestration watchdog:")):
-                replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start,
+                replies[ref] = {"at": at, "text": words, "count": len(cards), "start": start, "said": len(said),
                                 "latest": latest.copy(), "boundary": len(boundaries),
                                 "previousStamp": intake.digest([old_history.hexdigest(), old_start, owner, at, words]),
                                 "stamp": intake.digest([history.hexdigest(), start, owner, at, words])}
@@ -399,7 +413,7 @@ def timeline(messages, ids, owner, thread, silent_calls=()):
         start = len(cards)
         old_start = old_count
     return {"cards": cards, "replies": replies, "latest": latest, "prior": prior, "refused": refused,
-            "boundaries": boundaries}
+            "boundaries": boundaries, "said": said, "first": first, "conflicts": conflicts}
 
 
 def matches(entry, body):
@@ -409,6 +423,66 @@ def matches(entry, body):
     expected = "\n".join(lines[:-1])
     return (not body.startswith(REVIEW) and list(possible_headings(body)).count(entry["id"]) == 1
             and re.search(r"^" + re.escape(expected) + r"\n- \*\*Holding up:\*\* ", body, re.M) is not None)
+
+
+def shows_line(entry, line):
+    """Whether line is what decisions.py card prints for this choice. The Detail it may end with names the notes
+    file, which can appear or be published after the line was sent."""
+    ident = entry["id"]
+    detail = rf"(?: Detail: (?:`(?:[^`]*/)?{ident}\.md`|\[{ident} notes\]\([^\s()]+\)))?"
+    return any(re.fullmatch(re.escape(decisions.card_lines(as_sent)[0]) + detail, line.rstrip())
+               for as_sent in (entry, {**entry, "supersededBy": None}))
+
+
+def exact_lines(timeline, entries):
+    """Each readable line of the lead's that words a choice as the ledger does, as (message, time, decision)."""
+    for ref, (at, lines, unreadable_because, _) in timeline["said"].items():
+        for key, line in lines:
+            entry = entries.get(key)
+            if not unreadable_because and entry and entry["kind"] == "decided" and shows_line(entry, line):
+                yield ref, at, key
+
+
+def line_receipt(timeline, entry, ref, since):
+    """When the lead's message ref showed this choice's line, or a refusal that says why it does not count."""
+    key = entry["id"]
+    again = f"send what decisions.py card {key} prints in a plain message, then reconcile that one"
+    if ref not in timeline["said"]:
+        raise Refusal(f"{key}: {ref} is not a message of the lead's in this conversation; name the one that holds "
+                      "the line")
+    at, lines, unreadable_because, _ = timeline["said"][ref]
+    found = [line for named, line in lines if named == key]
+    if not found:
+        raise Refusal(f"{key}: {ref} holds no line for {key}; name the message that does, or {again}")
+    if unreadable_because:
+        raise Refusal(f"{key}: the recorder cannot read {ref}: {unreadable_because}; {again}")
+    if not any(shows_line(entry, line) for line in found):
+        raise Refusal(f"{key}: the line in {ref} differs from the ledger's words; {again}")
+    if intake.moment(at) < intake.moment(since):
+        raise Refusal(f"{key}: {ref} predates the claim, so the claimed line has not been sent; {again}")
+    return at
+
+
+def displays(timeline, key, since):
+    """The lead's messages since a claim that the reader takes to show this question, readable or not."""
+    return [ref for ref, (at, _, _, keys) in timeline["said"].items()
+            if key in keys and intake.moment(at) >= intake.moment(since)]
+
+
+def refused_display(timeline, entry, ref, since):
+    """Why message ref does not count, when no message since the claim shows this question acceptably; else None."""
+    shows = displays(timeline, entry["id"], since)
+    readable = {card: body for card, _, body in timeline["cards"]}
+    if ref in shows and not any(card in readable and matches(entry, readable[card]) for card in shows):
+        return timeline["refused"].get(ref) or "display does not match the current ledger card"
+
+
+def reworded(timeline, entry):
+    """Whether the conversation already words this number another way, so even the exact card cannot restore it."""
+    key = entry["id"]
+    card = "\n".join(decisions.card_lines({**entry, "status": "open"}))
+    wording = dict(wordings(card, [key])).get(key)
+    return key in timeline["conflicts"] or timeline["first"].get(key) not in (None, wording)
 
 
 def offered(body, words):
@@ -758,6 +832,23 @@ def recorded_reply(lead, host, source, permission):
     return {**reply, "stamp": permission["ampStamp"]}
 
 
+def line_veto(run, timeline, reply, recorded):
+    """The owner's lone "veto D1" against a choice line delivered to them here, as selections returns it. None when
+    it is anything else, and the reply is then read as any other."""
+    if not (veto := VETO.fullmatch(reply["text"].strip())):
+        return None
+    key = "D" + veto[1]
+    entry = next((e for e in (run.ledger or {}).get("entries", []) if e["id"] == key), None)
+    if (not entry or entry["kind"] != "decided" or entry["status"] not in ("standing", "vetoed")
+            or entry.get("supersededBy") or not decisions.delivered(entry)):
+        return None
+    where = recorded["shownIn"] if recorded else entry["shown"]["where"]
+    earlier = set(list(timeline["said"])[:reply.get("said")])
+    for ref, at, _ in exact_lines(timeline, {key: entry}):
+        if ref == where and ref in earlier and intake.moment(at) < intake.moment(reply["at"]):
+            return reply, {key: (entry, ref, at)}, {key: "veto"}
+
+
 def selections(run, host, source, *, recorded=None):
     timeline = host["ampTimeline"]
     if recorded:
@@ -766,6 +857,8 @@ def selections(run, host, source, *, recorded=None):
         reply = original_reply(run.lead, host, source)
     if not recorded and intake.all_recommended(reply["text"]):
         raise Refusal(intake.NUMBERED_REPLY)
+    if vetoed := line_veto(run, timeline, reply, recorded):
+        return vetoed
     confirming = reply["text"].startswith("Confirm ")
     latest = reply["latest"]
     if confirming:
@@ -803,7 +896,7 @@ def selections(run, host, source, *, recorded=None):
     elif limit or offers:
         if (not match or (not limit and another_choice(reply["text"], match.end(), shown))
                 or re.match(r"\s*(?:/|,|&|or\b|and\b)\s*" + LETTER + r"(?!\w)", reply["text"][match.end():], re.I)):
-            raise Refusal("A button must start with one numbered choice. " + CONFIRM)
+            raise Refusal("A ready-made reply must start with one numbered choice. " + CONFIRM)
         picks = {numbered: (match[2] or match[3]).lower()}
     elif not confirming:
         if (recorded and (key := recorded["decision"]) in shown
@@ -822,7 +915,7 @@ def selections(run, host, source, *, recorded=None):
                 raise Refusal(f"{key} asks for " + ("a lettered option." if entry["options"] else "the exact command on its card."))
             continue
         if offers and shown[key][1] not in offers:
-            raise Refusal("The current card did not offer this button. " + CONFIRM)
+            raise Refusal("The current card did not offer this reply. " + CONFIRM)
         if (offers and not named_button) or entry["question"].startswith(LIMIT):
             if key != numbered or not quotes_option(entry, letter, reply["text"][match.end():]):
                 raise Refusal("The owner must quote the selected option. " + CONFIRM)
@@ -899,10 +992,12 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
     if part is not None and decision not in scoped(run):
         raise Refusal("Check the decision's task blocks or plan.decisionIds in the correct run.")
     entry, ref, at = shown[decision]
-    if entry["status"] != "open" and not (entry["status"] == "answered" and decisions.ruled(entry)):
-        raise Refusal("Check the current decision and ask about the replacement instead.")
     label = picks[decision]
-    option = reply["text"] if label in ("command", "done") else entry["options"][ord(label) - 97]
+    if (label != "veto" and entry["status"] != "open"
+            and not (entry["status"] == "answered" and decisions.ruled(entry))):
+        raise Refusal("Check the current decision and ask about the replacement instead.")
+    whole = label in ("command", "done", "veto")  # the reply names no lettered option
+    option = reply["text"] if whole else entry["options"][ord(label) - 97]
     if entry["ruling"] and entry["ruling"]["text"] not in (reply["text"], option):
         original = entry["ruling"]["text"]
         try:
@@ -912,10 +1007,12 @@ def proof(run, host, source, principal, *, decision=None, part=None, words=None,
             same = reply["text"].startswith("Confirm ") and entry["ruling"]["text"] not in entry["options"]
         if not same:
             raise Refusal("Reconcile the ledger's conflicting option without overwriting it. " + CONFIRM)
-    permission = {"kind": "ruling", "scope": "goal", "goal": goal, "decision": decision, "choice": label,
-                  "card": presentation.revision(entry), "shownIn": ref, "shownAt": at,
-                  "ampStamp": reply["stamp"], **purpose(entry, reply["text"], run.goal, source if part is None else None,
-                                                        0 if label in ("command", "done") else ord(label) - 97)}
+    permission = {"kind": "veto" if label == "veto" else "ruling", "scope": "goal", "goal": goal,
+                  "decision": decision, "choice": label, "card": presentation.revision(entry), "shownIn": ref,
+                  "shownAt": at, "ampStamp": reply["stamp"]}
+    if label != "veto":
+        permission.update(purpose(entry, reply["text"], run.goal, source if part is None else None,
+                                  0 if whole else ord(label) - 97))
     if recorded and "batch" in recorded:
         permission["batch"] = recorded["batch"]
     # A multi-answer reply can have one request part and several distinct decision receipts.
@@ -935,8 +1032,11 @@ def sources(run, host):
     for ref, at, body in timeline["cards"]:
         for key in HEADING.findall(body):
             yield {"id": ref, "at": at, "kind": "card", "part": key}
+    entries = {e["id"]: e for e in (run.ledger or {}).get("entries", [])}
+    for ref, at, key in dict.fromkeys(exact_lines(timeline, entries)):
+        yield {"id": ref, "at": at, "kind": "card", "part": key}
     for source, reply in timeline["replies"].items():
-        if not reply["count"]:
+        if not reply["count"] and not VETO.fullmatch(reply["text"].strip()):  # no question card, and no veto
             continue
         try:
             _, _, picks = selections(run, host, source)
@@ -952,5 +1052,5 @@ def sources(run, host):
             except Refusal:
                 continue
             permission = receipt["permission"]
-            yield {"id": source, "author": owner, "at": reply["at"], "kind": "ruling", "part": key,
-                   "purpose": permission["purpose"], "choice": permission["choice"], "shownIn": permission["shownIn"]}
+            yield {"id": source, "author": owner, "at": reply["at"], "kind": permission["kind"], "part": key,
+                   **{name: permission[name] for name in ("purpose", "choice", "shownIn") if name in permission}}

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from test_acceptance import GoalRuns, WORKER
-from test_run import SCRIPT, keep_version_7, on_form, task
+from test_run import SCRIPT, imported, task
 
 
 FIT = {"environment": "native", "tools": ["simulator"], "inputs": ["candidate"], "bytes": 80,
@@ -115,11 +115,11 @@ class Operations(GoalRuns):
         self.assertNotIn("send", self.row("dates")["reserved"])
 
     def ceiling(self, number, ceiling):
-        keep_version_7(("import",), self.root / ".nthplusio-skills/decisions.json")
-        subprocess.run(on_form([sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-                        self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How many starts?",
-                        "--where", f"owner-{number}", "--at", f"2026-01-0{number}T12:00:00Z",
-                        "--ruling", f"Limit starts to {ceiling}"]), env=self.env, capture_output=True, check=True)
+        subprocess.run([sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+                        *imported("How many starts?", f"Limit starts to {ceiling}", where=f"owner-{number}",
+                                  at=f"2026-01-0{number}T12:00:00Z"),
+                        "--ledger", self.root / ".nthplusio-skills/decisions.json"],
+                       env=self.env, capture_output=True, check=True)
         decision = f"D{number}"
         self.link_answer(decision, "budget", ceiling=ceiling)
         return self.ok("budget", "--decision", decision, "--ceiling", ceiling, *self.writer())["launchBudget"]
