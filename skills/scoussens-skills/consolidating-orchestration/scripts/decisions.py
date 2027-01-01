@@ -3390,6 +3390,11 @@ def merge_layouts(path, files):
         raise Refusal(f"nothing was changed: --merge takes the two sides of the conflict, one a version "
                       f"{RECORDS_VERSION} ledger's own file and one a version {SCHEMA_VERSION} file")
     other = load(Path(whole[0]))
+    records = [record for record in read_records(path).values() if not record_problems(record)]  # load() names one
+    cards = [*records, *other["entries"]]  # a record keeps status and shown as an entry does
+    if held := sorted({card["id"] for card in cards if card.get("status") in ACTIVE and claimed(card)}, key=number):
+        raise Refusal("nothing was changed: " + ". ".join(map(unconfirmed, held)) + ". Do that on the branch that "
+                      "claimed the card, after git merge --abort, commit, then merge again")
     if not in_records(path):
         write_atomically(path, encoded(ordered(settings[0])), keep_previous=True)
     ledger = load(path)

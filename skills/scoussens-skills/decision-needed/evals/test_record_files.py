@@ -453,6 +453,35 @@ class MergeAcrossLayouts(RecordsTest):
                 self.assertEqual(next(e for e in after if e["question"] == "Then?")["after"], [by_question["Added?"]])
                 self.assertEqual(self.add("Next?"), "D5")
 
+    def migrate_merge(self):
+        """Run what the refusal names up to its migrate --merge, and return what that one did."""
+        said = self.run_cli("check")
+        *steps, merge = said.err.partition("Run ")[2].partition(", then ")[0].split(" && ")
+        for step in steps:
+            self.shell(step)
+        return self.run_cli(*shlex.split(merge)[1:], ledger=False)
+
+    def test_a_claimed_card_on_either_side_holds_the_merge(self):
+        def claim(question, claimed, migrating):
+            if migrating:
+                self.ok("migrate")
+            self.add(question)
+            if claimed:
+                self.ok("shown", "D2", "--claim")
+
+        for side in ("the version 7 file", "the records"):
+            with self.subTest(claimed_in=side):
+                if side == "the records":
+                    self.git("merge", "--abort")
+                    self.git("reset", "-q", "--hard", "HEAD~1")
+                    self.git("branch", "-qD", "theirs")
+                    self.git("clean", "-qfd", "decisions")
+                self.merge(lambda: claim("Moved?", side == "the records", True),
+                           lambda: claim("Added?", side == "the version 7 file", False))
+                conflicted = self.files()
+                self.refused(self.migrate_merge(), "nothing was changed", "D2 is claimed", "merge again")
+                self.assertEqual(self.files(), conflicted)
+
 
 class Migrate(RecordsTest):
     def version(self):
