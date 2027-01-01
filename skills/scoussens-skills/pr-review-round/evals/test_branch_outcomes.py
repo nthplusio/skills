@@ -121,6 +121,7 @@ class BranchOutcomes(unittest.TestCase):
         hook = self.remote / 'hooks/pre-receive'
         hook.write_text('#!/bin/sh\nexit 1\n')
         hook.chmod(0o700)
+        self.git('-C', str(self.remote), 'config', 'core.hooksPath', str(hook.parent))  # whatever the user's own is
         self.assertIn('rejected', self.invoke()[1])
         self.assertFalse(self.pending.exists())
         hook.unlink()
