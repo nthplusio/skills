@@ -1215,20 +1215,25 @@ def lay_out(path, ledger):
     write_atomically(path, encoded(ordered(settings)), keep_previous=False)
 
 
+def other_records(path, ledger):
+    """The records beside a one-file ledger that migrate would not write from it."""
+    records = divided(ledger)[1]
+    return [file for ident, file in record_paths(path).items()
+            if ident not in records or file.read_bytes() != encoded(records[ident])]
+
+
 def unfinished_migration(path):
     """What a one-file ledger with records beside it needs before anything may save to it; None for any other. A
     migrate that stopped before its settings replaced the file leaves every record as migrate writes it from the
     file. A merge that kept the file of a branch that had not migrated leaves records that hold something else."""
-    found = record_paths(path)
     try:
-        if not found or not path.exists() or in_records(path):
+        if not record_paths(path) or not path.exists() or in_records(path):
             return None
         whole = load(path)
-        records = divided(whole)[1]
     except Refusal:
         return None  # a file that cannot be read has its own repair
     ledger, name, folder = shlex.quote(str(path)), path.name, record_path(path, "D1").parent
-    if all(ident in records and file.read_bytes() == encoded(records[ident]) for ident, file in found.items()):
+    if not other_records(path, whole):
         finish = (f"records are beside {name}, which still holds the ledger. Finish it with decisions.py migrate "
                   f"--ledger {ledger}")
     else:
@@ -3499,10 +3504,9 @@ def cmd_migrate(args):
     if behind:
         why.append(f"these copies cannot read version {RECORDS_VERSION}: {', '.join(map(str, behind))}. Update the "
                    "skills they belong to, here and in every other checkout that uses this ledger, then run migrate")
-    known = {entry["id"] for entry in old["entries"]}
-    stray = [str(file) for ident, file in record_paths(path).items() if ident not in known]
-    if stray:
-        why.append(f"the ledger has no entry for {', '.join(stray)}, which would join it; move each away")
+    if other := other_records(path, old):  # a stop leaves none; writing over these would lose what they hold
+        why.append(f"it would lose or take in what these records hold: {', '.join(map(str, other))}. Move away any "
+                   f"that is neither branch's decision. For the rest, {unfinished_migration(path)}")
     if why:
         raise Refusal("nothing was migrated: " + ". ".join(why))
     settings, records = (json.loads(encoded(part)) for part in divided(old))
