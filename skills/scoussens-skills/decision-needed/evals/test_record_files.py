@@ -249,6 +249,101 @@ class CheckedRecords(RecordsTest):
                     self.file("D1").with_name(name).unlink()
 
 
+class ConflictFiles(RecordsTest):
+    """A second, different owner answer is kept as decisions/<id>.conflict.json, in the folder where a version 8
+    ledger keeps its records. It is evidence beside the ledger and never one of its records."""
+
+    SECOND = ("answer", "D1", "--source", "owner", "--where", "message 2", "--ruling")
+
+    def start(self, version):
+        """D1 answered, D2 open and the choice D3 standing, on a ledger of this version. Returns D1's conflict file."""
+        self.fresh(f"version-{version}")
+        self.add("First?")
+        self.add("Second?")
+        self.add("Keep the cache for a day.", kind="decided")
+        self.ok("shown", "--all", "--where", "reply 1")
+        if version == 8:
+            self.ok("migrate")
+        self.ok("answer", "D1", "--ruling", "D1a")
+        self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], version)
+        return self.ledger.with_suffix("") / "D1.conflict.json"
+
+    def dispute(self, words="D1b"):
+        self.refused(self.run_cli(*self.SECOND, words), "conflict recorded", "supersede D1 --by")
+
+    def disputed(self):
+        return [entry["id"] for entry in json.loads(self.ok("list", "--json").out) if entry.get("conflict")]
+
+    def test_a_conflict_is_recorded_and_found_at_version_7_and_at_version_8(self):
+        for version in (7, 8):
+            with self.subTest(version=version):
+                file = self.start(version)
+                before = self.everything()
+                self.refused(self.run_cli(*self.SECOND, "D1a"), "answered once")  # the same words dispute nothing
+                self.assertEqual((self.everything(), self.disputed()), (before, []))
+                self.dispute()
+                self.assertEqual(self.everything(), {**before, "decisions/D1.conflict.json": file.read_bytes()})
+                self.assertEqual({key: json.loads(file.read_text())[key] for key in ("text", "where")},
+                                 {"text": "D1b", "where": "message 2"})
+                self.assertEqual(self.disputed(), ["D1"])
+                self.assertEqual(["conflicting answers;" in line for line in self.ok("list").out.splitlines()],
+                                 [False, True, False])  # D2, which is open, comes first
+                ledger = DECISIONS.load(self.ledger)
+                self.assertEqual([DECISIONS.has_conflict(self.ledger, entry) for entry in ledger["entries"]],
+                                 [True, False, False])
+                first = file.read_bytes()
+                self.dispute("Neither.")  # the first conflict is the one kept
+                self.assertEqual(file.read_bytes(), first)
+                self.refused(self.run_cli("supersede", "D3", "--by", "D1"), "D1 has conflicting answers")
+                if version == 7:
+                    self.ok("answer", "D2", "--ruling", "D2a")
+                    self.ok("supersede", "D1", "--by", "D2")
+                else:  # the same save as the ruling
+                    self.ok("answer", "D2", "--ruling", "D2a", "--supersedes", "D1")
+                self.assertEqual(self.disputed(), [])
+                self.assertEqual(file.read_bytes(), first)  # kept as evidence
+                self.ok("check")
+
+    def test_a_conflict_file_is_never_read_as_a_record(self):
+        file = self.start(8)
+        whole, records = DECISIONS.load(self.ledger), self.records()
+        self.dispute()
+        stray = file.with_name("D9.conflict.json")  # as one left from a decision this ledger does not hold
+        stray.write_bytes(file.read_bytes())
+        self.assertEqual(list(DECISIONS.record_paths(self.ledger)), ["D1", "D2", "D3"])
+        self.assertNotIn(file, DECISIONS.ledger_files(self.ledger))
+        self.assertEqual(DECISIONS.load(self.ledger), whole)
+        self.assertEqual([entry["id"] for entry in json.loads(self.ok("list", "--json").out)], ["D2", "D1", "D3"])
+        self.assertEqual(self.add("Fourth?"), "D4")  # no number is taken from a conflict file's name
+        self.assertEqual(self.changed("edit", "D2", "--block", "demo/a"), ["D2.json"])
+        self.assertEqual({name: data for name, data in self.records().items() if name in ("D1.json", "D3.json")},
+                         {name: records[name] for name in ("D1.json", "D3.json")})
+        self.ok("summary")
+
+    def test_check_reports_no_conflict_file_as_a_stray_or_broken_record(self):
+        for version in (7, 8):
+            with self.subTest(version=version):
+                self.start(version)
+                clean = self.ok("check").out
+                self.dispute()
+                self.assertEqual(self.ok("check").out, clean)  # ok() allows no note on standard error either
+                self.assertEqual(self.add("Fourth?"), "D4")  # beside a version 7 file it is no unfinished migration
+                self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], version)
+                self.assertEqual(self.disputed(), ["D1"])
+
+    def test_a_conflict_survives_migrate(self):
+        file = self.start(7)
+        self.dispute()
+        kept, whole = file.read_bytes(), DECISIONS.load(self.ledger)
+        self.assertIn("3 records", self.ok("migrate").out)
+        self.assertEqual(json.loads(self.ledger.read_text())["schemaVersion"], 8)
+        self.assertEqual(list(DECISIONS.record_paths(self.ledger)), ["D1", "D2", "D3"])
+        self.assertEqual((file.read_bytes(), DECISIONS.load(self.ledger)), (kept, whole))
+        self.assertEqual(self.disputed(), ["D1"])
+        self.refused(self.run_cli("supersede", "D3", "--by", "D1"), "D1 has conflicting answers")
+        self.ok("check")
+
+
 class DamagedLedgerFile(RecordsTest):
     """What a refusal says to do about a decisions.json that cannot be read."""
 
