@@ -307,9 +307,14 @@ def ours(run, data, remote, known):
              and remote_of(op["target"], known) == remote}, {bare(row["branch"], known) for row in run.rows.values()})
 
 
-def guarded(run, refs, default, known):
-    """What the remote's default, base and pull-request base branches hold."""
-    return [refs[b] for b in (default, *(bare(run.plan.get(key), known) for key in ("baseBranch", "prBase"))) if b in refs]
+def plan_bases(run, known):
+    """The base and pull-request base branches the plan names now."""
+    return [bare(run.plan[key], known) for key in ("baseBranch", "prBase") if run.plan.get(key)]
+
+
+def guarded(run, refs, default, known, bases=None):
+    """What the remote's default branch and these base branches, else the plan's, hold."""
+    return [refs[b] for b in (default, *(plan_bases(run, known) if bases is None else bases)) if b in refs]
 
 
 def recorded(run, top, published=()):
@@ -435,9 +440,20 @@ def plain(target, known):
     return re.sub(r"^heads/", "", bare((target or "").casefold().strip("/"), {name.casefold() for name in known}))
 
 
-def openings(run, data):
-    """(every pull request with a base that a run of this goal recorded as opened, {head branch: commits} they kept)."""
-    records, kept = [data, *(lifecycle.load(path) for path in intake.goal_runs(run)[1:])], {}
+def openings(run, data, known):
+    """(every pull request with a base that a run of this goal recorded as opened, {head branch: commits} they kept). Each
+    has the plan's base branches as its opening found them. One from before those were kept takes them now, on this run's
+    record."""
+    paths, kept = intake.goal_runs(run), {}
+    records = [data, *(lifecycle.load(path) for path in paths[1:])]
+    for path, record in zip(paths, records):
+        for op in record["operations"]:
+            if op["action"] == "open-pr" and op.get("base") and "bases" not in op:
+                mine = (op, "bases") if record is data else (data.setdefault("bases", {}), f"{path.name}/{op['id']}")
+                if mine[1] not in mine[0]:
+                    mine[0][mine[1]] = plan_bases(run, known)
+                    lifecycle.save(run.workspace, data)
+                op["bases"] = mine[0][mine[1]]
     for branch, commits in (pair for record in records for pair in record.get("heads", {}).items()):
         kept.setdefault(branch, []).extend(commits)
     return [op for record in records for op in record["operations"] if op["action"] == "open-pr" and op.get("base")
@@ -478,21 +494,21 @@ def heads_now(run, data, top, remote, name, known, *commits):
 
 def opened(run, data, top, target, known, commit):
     """(how this push brings commits of an opened pull request to its base, its branch, its head), or None. What the base,
-    the owner's branches or the run's plan record hold is not the pull request's. Every head on record counts, wherever the
-    branch points now. The base is the lead's word. An opening from before it was asked for names none, and one whose head
-    branch is gone from the remote is closed."""
+    the default branch, the plan's base branches at the opening or the run's plan record hold is not the pull request's.
+    Every head on record counts, wherever the branch points now. The base is the lead's word. An opening from before it was
+    asked for names none, and one whose head branch is gone from the remote is closed."""
     remote, name = remote_of(target, known), bare(target, known)
-    ops, kept = openings(run, data)
-    found = {(remote_of(op["target"], known), plain(op["target"], known)) for op in ops
+    ops, kept = openings(run, data, known)
+    found = {(remote_of(op["target"], known), plain(op["target"], known), tuple(op["bases"])) for op in ops
              if plain(op["base"], known) == plain(target, known)}
     if not found or not top or not commit or recorder.commit_of(top, commit) != commit:
         return None
     refs, default = (heads(top, remote) or copies(top, remote))[:2]
     if reserved(run, name, known, default) or name in refs and not recorder.commit_of(top, refs[name]):
         return None  # push_fault says why.
-    held = known_here(top, [*guarded(run, refs, default, known), refs.get(name)])
-    new = outside(top, commit, held)
-    for at, branch in sorted(found, key=str):
+    for at, branch, bases in sorted(found, key=str):
+        held = known_here(top, [*guarded(run, refs, default, known, bases), refs.get(name)])
+        new = outside(top, commit, held)
         live = heads_now(run, data, top, at, branch, known)
         landed = on_record(run, data, top, branch, known)[1]
         counted = (*live.values(), *data.get("heads", {}).get(branch, ()), *kept.get(branch, ()))
@@ -643,6 +659,7 @@ def authorize(run, data, action, target, grants, merge, held):
         if fault:
             return False, fault, None
     name = plain(target, known)
-    if allowed and action == "push" and top and any(plain(op["target"], known) == name for op in openings(run, data)[0]):
+    if allowed and action == "push" and top and any(
+            plain(op["target"], known) == name for op in openings(run, data, known)[0]):
         heads_now(run, data, top, remote_of(target, known), name, known, merge["commit"])
     return allowed, why, grant

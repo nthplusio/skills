@@ -6062,6 +6062,7 @@ def cmd_effect(args):
                 raise Refusal(recovery_hold(run, storage))
             if action == "open-pr" and (top := top_of(run.meta["root"])):
                 known = stack.remotes(top)
+                op["bases"] = stack.plan_bases(run, known)
                 stack.heads_now(run, data, top, stack.remote_of(target, known), stack.plain(target, known), known)
             lc.save(run.workspace, data)
             return {"ok": True, "operation": op, "duplicate": False,

@@ -1012,8 +1012,8 @@ class Opened(authority.Stack):
         super().setUp()
         self.replan(task("a"), task("b"))
 
-    def replan(self, *tasks, authority=STACKS):
-        self.plan(*tasks, authority=authority)
+    def replan(self, *tasks, authority=STACKS, **top):
+        self.plan(*tasks, authority=authority, **top)
         self.ok("sync", seen=False)
 
     def open(self, branch=TOP, base=INTO):
@@ -1203,6 +1203,58 @@ class Opened(authority.Stack):
         self.assertIn("is a merge", self.denied("push", INTO, "--commit", both))
         self.pushed(INTO, other)
         self.pushed("orch/demo/next", both)
+
+    def lands_after_plan_edits(self):
+        for key in ("prBase", "baseBranch"):
+            self.replan(task("a"), task("b"), **{key: TOP})
+            for target in (INTO, f"origin/{INTO}"):
+                with self.subTest(key, target=target):
+                    self.assertIn("is a merge", self.denied("push", target, "--commit", self.tip))
+
+    def test_a_later_edit_of_the_plans_base_branches_hides_none_of_it(self):
+        self.record()
+        self.open()
+        self.lands_after_plan_edits()
+        self.replan(task("a"), task("b"), task("check", "verifier", verifies="a"), prBase=TOP)
+        self.check()
+        op = self.merge()["operation"]
+        self.assertIsNone(op["grant"])
+        self.assertTrue(self.ok("effect", "--check", op["id"], *self.write_args())["authorized"])
+
+    def test_an_opening_with_no_base_branches_on_record_takes_them_when_first_read(self):
+        self.record()
+        first, goal = self.workspace, json.loads((self.workspace / "parent.json").read_text())["goal"]
+        second = first.parent / "next"
+        for opener in (first, second):
+            with self.subTest(opener.name):
+                if opener == second:
+                    self.replan(task("a"), task("b"))
+                    (first / "lifecycle.json").write_text(json.dumps({**self.lifecycle(), "operations": []}))
+                    self.workspace = second
+                    second.mkdir()
+                    self.plan(task("next"), rootSlug="next", authority=STACKS)
+                    self.ok("init", "--goal", goal)
+                self.open()
+                data = self.lifecycle()
+                for op in data["operations"]:
+                    op.pop("bases", None)
+                (opener / "lifecycle.json").write_text(json.dumps(data))
+                self.workspace = first
+                self.denied("push", INTO, "--commit", self.tip)
+                self.lands_after_plan_edits()
+
+    def test_what_a_plan_base_gained_since_the_opening_stays_a_push(self):
+        self.git("push", "-q", "origin", "main:refs/heads/release/next")
+        self.replan(task("a"), task("b"), prBase="release/next")
+        self.open()
+        self.git("checkout", "-q", "-b", "next", "main")
+        self.write("packages/moved.py")
+        moved = self.commit("the base moved on")
+        self.git("push", "-q", "origin", f"{moved}:refs/heads/release/next")
+        self.git("checkout", "-q", TOP)
+        self.git("merge", "-q", "--no-ff", "-m", "with the moved base", moved)
+        self.git("push", "-q", "origin", TOP)
+        self.pushed(INTO, moved)
 
     def test_its_head_counts_however_the_opening_spells_it(self):
         self.record()
