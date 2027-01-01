@@ -65,7 +65,7 @@ The receipt compares the paths those commits changed with the task's `pathsAllow
 
 ## Merge a stacked branch
 
-With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
+Moving a task's branch to other tasks' work is a merge, even by push. With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
 
 ```
 --intend merge --target <integration branch> --source <branch> --commit <its head SHA> \

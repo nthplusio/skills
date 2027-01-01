@@ -88,6 +88,32 @@ class PushCommits(authority.Stack):
         mixed = self.commit("docs: plan and more", plan, "packages/a/beside.py")
         self.assertIn(mixed[:12], self.denied("push", INTO, "--commit", mixed))
 
+    def test_a_push_does_not_move_another_tasks_branch_to_work_that_is_not_that_tasks(self):
+        self.tasks = [task("a"), task("b", dependsOn=["a"]), task("final", "verifier", dependsOn=["a", "b"])]
+        self.plan(*self.tasks, authority=STACKS)
+        self.ok("sync", seen=False)
+        self.record("a")
+        self.dispatch("b", "--handle-kind", "thread", "--route", "push", "--start-commit", self.tip)
+        tip = self.branch("orch/demo/b", self.tip, "packages/b/new.py")
+        self.finish("b", authority.PASS.replace("feature/actual", "orch/demo/b"))
+        self.record("b", tip)
+        # A task's own branch, with what it is stacked on, and integration before the final check stay pushes.
+        self.pushed("orch/demo/b", tip)
+        self.pushed(INTO, tip)
+        for target in (TOP, f"origin/{TOP}", f"refs/heads/{TOP}", "orch/demo/final"):
+            with self.subTest(target):
+                why = self.denied("push", target, "--commit", tip)
+                self.assertIn("is a merge", why)
+                self.assertIn("--ci-passed", why)
+        # Recording the same commit as a's work too does not make it so.
+        self.integrate("a", "--commit", tip, "--ref", TOP)
+        self.assertIn("is a merge", self.denied("push", TOP, "--commit", tip))
+        self.plan(*self.tasks, authority=ALLOWS)
+        self.ok("sync", seen=False)
+        self.assertIn("mergeStack is not true", self.denied("push", TOP, "--commit", tip))
+        self.rule("mine", "push", TOP)
+        self.assertTrue(self.effect("push", TOP, "--commit", tip)["operation"]["grant"])
+
 
 class MergeProof(authority.Stack):
     def final(self, name, branch, commit):
