@@ -573,7 +573,8 @@ class MergeAcrossLayouts(RecordsTest):
         self.assertEqual(self.everything(), before)
         self.merge_as_told(said)
         self.assertEqual(self.questions(), {"D1": "Shared?", "D2": "Added?"})
-        self.assertEqual(DECISIONS.load(self.ledger)["entries"][0]["ruling"]["text"], "D1a")
+        answered = DECISIONS.load(self.ledger)["entries"][0]
+        self.assertEqual((answered["status"], answered["ruling"]["text"]), ("answered", "D1a"))
 
     def merge_as_told(self, said):
         """Copy the migrated branch's settings where a refusal says to, and run the migrate --merge it names."""
