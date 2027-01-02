@@ -993,7 +993,9 @@ def reconcile(records, data, at=None):
                 continue
             # A later direct inspection can show a restart. It cannot clear an identity or model conflict.
             direct = a.get("inspected")
-            if direct and moment(direct["at"]) > moment(obs["at"]):
+            # A monitor asleep until its next check is listed as idle, which its inspection already said.
+            asleep = direct and direct["state"] == "scheduled" and worker.get("state") == "idle"
+            if direct and (asleep or moment(direct["at"]) > moment(obs["at"])):
                 inspections[a["task"]] = direct
             elif worker.get("state") in (*OPEN_STATES, "unreachable"):
                 inspections[a["task"]] = {"state": worker["state"], "at": obs["at"], "note": obs["source"]}

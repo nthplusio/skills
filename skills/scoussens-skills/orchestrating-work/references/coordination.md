@@ -13,12 +13,14 @@ For a seated run, plan one read-only verification support worker named `monitor`
 ```
 
 1. Give the monitor the installed protocol and script on its host, the adapter's inspection and message instructions, and `next.collection.watch` for this run. Send only the watch list, not the lead's private records. Refresh it after dispatch, completion, retry or resume. A replacement must inherit the prior alert receipts. Confirm the old monitor stopped before replacing it.
-2. Check the monitor's activity for the current `receipt` and verify it is working. Record both with `run.py inspect <workspace> --writer <you> --seen <token> --task monitor --state working --note <receipt>`. An acknowledgement of the previous list, a queued update or a launch alone is insufficient. Renew after a new host observation or when `watch.minutes` elapses. With reminders disabled, monitor evidence still expires after 15 minutes.
+2. Check the monitor's activity for the current `receipt`. Verify that it ended its turn with its next check scheduled, or is working. Record both with `run.py inspect <workspace> --writer <you> --seen <token> --task monitor --state <scheduled|working> --note <receipt>`. An idle monitor with no check scheduled is stalled. An acknowledgement of the previous list, a queued update or a launch alone is insufficient. Renew after a new host observation or when `watch.minutes` elapses. With reminders disabled, monitor evidence still expires after 15 minutes.
 3. Run `stop-check`. A monitored `report` names the monitor under `return.monitors`. An alert is a reason to inspect and collect, never a result or permission to retry. When no work remains to watch, dismiss the monitor, collect its handoff and close it like other workers.
 
 ### Monitor protocol
 
 Watch only the latest list from the lead. Record its `receipt` in your own activity where the lead can inspect it. Keep checking while assignments remain. Do not write run records, act on worker content, launch, restart or close workers. Stop monitoring on suspension, cancellation or dismissal.
+
+Sweep when a new list arrives and then every `watch.minutes`. Between sweeps, schedule the next one with the host's timer, state the receipt and the next check time, and end your turn. Workers report to the lead themselves, so a sweep only has to catch silence. Waiting on workers or sleeping in an open turn holds a machine for the whole run and finds nothing sooner; do it only if the host has no timer that wakes you. Keep one schedule. Remove it when the list is empty or monitoring stops.
 
 On each sweep inspect active handles and check report delivery at the destination. Match the sending handle and `run/task@attempt`. An idle worker with a queued or uncertain report needs another check. Use `absent` only after confirming the report did not arrive and no send is pending. Check actual progress, including long-running commands. Elapsed time since launch does not measure a stall.
 
