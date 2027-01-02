@@ -99,7 +99,7 @@ def build(settings, git=True, lead=None):
          "pick": list(LEVELS).index(settings["determination"])},
         {"id": "S2", "title": "Which models should workers use?",
          "options": [(texts[name], name) for name in mixes], "pick": 0},
-        {"id": "S3", "title": "How many workers may be open at once? One slot goes to a low-cost monitor.",
+        {"id": "S3", "title": "How many workers may be open at once? One slot goes to a low-cost monitor that checks on a timer.",
          "options": [(f"{count}", count) for count in counts], "pick": counts.index(slots)},
     ]
     if git:

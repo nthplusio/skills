@@ -142,8 +142,8 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 PASSED = ("live-ui-verified", "unit-test-verified", "type-check-only")
 VERDICTS = PASSED + ("verifier-blocked", "verifier-failed", "not-verified")
 STATUSES = ("success", "partial", "blocked")
-INSPECTED = ("working", "idle", "blocked", "unreachable")  # what the lead saw of a running task's agent
-STALLED = INSPECTED[1:]  # the agent is not at work, so the task is not running whatever its status says
+INSPECTED = ("working", "scheduled", "idle", "blocked", "unreachable")  # what the lead saw of a running task's agent
+STALLED = INSPECTED[2:]  # the agent is not at work, so the task is not running whatever its status says
 CHECK_MINUTES = 30  # limits.check_minutes for a run whose saved settings predate it
 # The handoff headings the recorder reads, which every first brief must therefore hold: a worker's, then a verifier's.
 READ_HEADINGS = {False: ("Status", "Branch", "Verification"), True: ("Verification", "Target")}
@@ -4136,6 +4136,9 @@ def cmd_inspect(args):
             if row["handleTerm"] == "lead":
                 raise Refusal(f"{row['name']} is your own work, so there is no agent to inspect; record its result "
                               "with complete when you finish it")
+            if args.state == "scheduled" and not (sibling("coordination").is_monitor(run.tasks.get(row["name"])) and note):
+                raise Refusal("--state scheduled is only for the standing monitor, asleep with its next check set, and "
+                              "needs --note with the watch receipt it confirmed")
         if args.state in ("blocked", "unreachable") and not note:
             raise Refusal(f"--state {args.state} needs --note saying what you saw: what blocks the agent, or how you "
                           "tried to reach it")
@@ -4153,7 +4156,7 @@ def cmd_inspect(args):
             row["lastUpdate"] = now()
         names = ", ".join(row["name"] for row in rows)
         advice = []
-        if args.state != "working":
+        if args.state in STALLED:
             run.attention(f"{names}: the agent was {args.state} when inspected{f' ({note})' if note else ''}")
             advice.append(f"{names}: not running, whatever the task's status says. Tell the owner it is stalled, not "
                           "that it is building, and run next for the step that restarts it.")
@@ -5972,7 +5975,7 @@ def status_record(run, out, link_prefix=None):
             if look:
                 worker["activity"] += f" Its agent was {look['state']} when the lead inspected it at {look['at']}."
                 worker["last_checked_at"] = look["at"]
-                worker["state"] = {"working": "active", "idle": "waiting", "blocked": "blocked",
+                worker["state"] = {"working": "active", "scheduled": "waiting", "idle": "waiting", "blocked": "blocked",
                                   "unreachable": "unreachable"}[look["state"]]
             if run.sighting(row) == "unknown":
                 worker["state"] = "unreachable"
@@ -6290,7 +6293,8 @@ def build_parser():
     p.add_argument("--task", required=True, action="append",
                    help="a running task whose agent you just inspected; repeat for each one you saw in the same state")
     p.add_argument("--state", required=True, choices=INSPECTED,
-                   help="what the harness showed: working (mid-turn), idle (its turn ended and no handoff came), "
+                   help="what the harness showed: working (mid-turn), scheduled (the monitor, asleep with its next "
+                        "check set), idle (its turn ended and no handoff came), "
                         "blocked (waiting on a dialog, an approval or an error) or unreachable")
     p.add_argument("--note", help="what you saw, in a few words; required with blocked and unreachable")
     p = command("complete", cmd_complete, writes=True)

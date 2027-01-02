@@ -310,9 +310,10 @@ class Wakes(Checkpoint):
         self.seen(name)
         return brief.read_text()
 
-    def observe_running(self):
+    def observe_running(self, **states):
         path = self.root / "inventory.json"
-        path.write_text(json.dumps([{"handle": r["agentId"], "model": r["model"], "state": "working", "archived": False}
+        path.write_text(json.dumps([{"handle": r["agentId"], "model": r["model"], "archived": False,
+                                     "state": states.get(r["name"], "working")}
                                     for r in self.state()["tasks"] if r["status"] == "running"]))
         self.write("observe", "--source", "host", "--file", path, "--fresh-minutes", "60")
 
@@ -380,6 +381,29 @@ class Wakes(Checkpoint):
         self.seen("monitor", state="idle", note=refreshed["receipt"])
         self.assertIn("stalled-worker", self.kinds_of(self.check(safe=False)))
         self.assertTrue(continuation.Watchdog.wakes(self))
+
+    def test_a_monitor_asleep_until_its_next_check_covers_the_workers_until_its_receipt_expires(self):
+        self.seated(task("a"), monitored=True)
+        self.start_worker("--collect", "report", name="monitor")
+        self.start_worker("--collect", "report")
+        receipt = self.ok("next")["collection"]["watch"]["receipt"]
+        self.assertIn("standing monitor", self.refused("inspect", "--task", "a", "--state", "scheduled", "--note", receipt))
+        self.assertIn("watch receipt", self.refused("inspect", "--task", "monitor", "--state", "scheduled"))
+        self.seen("monitor", state="scheduled", note="watch:old")
+        self.assertEqual(self.kinds_of(self.check(safe=False)), ["unverified-wake"])
+        self.seen("monitor", state="scheduled", note=receipt)
+        report = self.check("--wake", "report")
+        self.assertTrue(report["canEndTurn"])
+        self.assertEqual(report["return"]["monitors"], ["T-monitor"])
+        # The host lists a sleeping monitor as idle. A worker listed as idle is still stalled.
+        self.observe_running(monitor="idle")
+        self.assertTrue(self.check()["canEndTurn"])
+        expires = datetime.fromisoformat(self.row("monitor")["inspected"]["at"]) + timedelta(minutes=30)
+        self.seen("a")
+        _, stale, _ = preflight.Preflight.command(self, expires, "stop-check", self.workspace)
+        self.assertEqual(self.kinds_of(stale), ["unverified-wake"])
+        self.observe_running(monitor="idle", a="idle")
+        self.assertIn("stalled-worker", self.kinds_of(self.check(safe=False)))
 
     def test_silent_completion_stall_and_error_alert_once_but_normal_delivery_never_alerts(self):
         self.seated(task("a"), monitored=True)
