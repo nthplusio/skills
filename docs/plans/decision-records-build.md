@@ -5,7 +5,7 @@
 
 Cancelled: the owner cancelled goal `decision-records-build-20261231T000254` on 1 January 2027 (message `M-035P1cpgs5dAQeS9rBkSmZ`, 21:55 UTC) to close the run's records after the work had been built, checked and merged into one pull request. This page claims neither acceptance nor delivery of the goal.
 
-The work itself is complete on the branch of pull request 179. An agent now writes a decision by filling one of five forms that the ledger script checks, and a card holds from two to twenty-six options with its recommendation as a flag on one of them. After `migrate`, each decision is its own JSON file behind one ledger per repository. Agents look decisions up with `find`, `show`, `trace` and `for-task` instead of reading the whole ledger, and a worker's brief quotes each ruling as its question and what holds. The recorder holds a lead until a new ruling has a follow-up, and `check --docs` reports a document that still cites a superseded decision.
+The work itself is complete and on main. An agent now writes a decision by filling one of five forms that the ledger script checks, and a card holds from two to twenty-six options with its recommendation as a flag on one of them. After `migrate`, each decision is its own JSON file behind one ledger per repository. Agents look decisions up with `find`, `show`, `trace` and `for-task` instead of reading the whole ledger, and a worker's brief quotes each ruling as its question and what holds. The recorder holds a lead until a new ruling has a follow-up, and `check --docs` reports a document that still cites a superseded decision.
 
 The owner added four things during the run, and all were built: fixes for recorder defects the run met, readers that work outside Amp, authority from the kickoff answers in place of typed permission lines, and two small fixes for another run that were merged to main on their own.
 
@@ -34,27 +34,28 @@ Of 88 task criteria the final check was asked to confirm, it judged 77 met, 8 me
 Gaps:
 
 - The run recorded 40 defects. One was rejected with contrary evidence, 32 are linked to a repair the final check confirmed on that commit, and 7 are deferred. None has a recorded proof, for the reason above.
-- No independent check ran after the final one. Pull request 187, which ported the review-round evidence work onto the new records, passed `npm run verify` (2,508 tests, 4 skipped) and CI, and nothing more.
-- No agent trials ran after pull request 187's text changes. `decision-needed` has no trials at all, so no trial says whether agents following that changed skill do worse.
+- No independent check ran after the final one. Pull request 187, which ported the review-round evidence work onto the new records, passed `npm run verify` (2,508 tests, 4 skipped) and CI, and nothing more. The same holds for the two merges of main into the branch before it landed, which brought in a new skill and a monitor change to the recorder.
+- No agent trials ran after pull request 187's text changes or on main after the merge. `decision-needed` has no trials at all, so no trial says whether agents following that changed skill do worse.
 - `migrate` was rehearsed on a private copy of a large ledger by the lead. The verifier could not read that copy and checked on its own ledgers.
 
 ## Delivery
 
-- Verified locally: `npm run verify` on `369c872` (final check, three runs) and on `a462b10` (pull request 187's head).
+- Verified locally: `npm run verify` on `369c872` (final check, three runs), on `a462b10` (pull request 187's head) and on `552df24`, the head that went to main (2,533 tests, 4 skipped).
 - Integrated by the lead under the owner's ruling D83a: pull requests 181, 182 and 183 were merged into the branch of pull request 180, each after its independent check and CI passed.
 - Merged by the owner into the branch of pull request 179: pull request 180 (`417e686`) and pull request 187 (`540b3b6`). CI passed on `540b3b6`.
 - Merged by the owner into main: pull request 185, the quick-reply reader fix (`4fca2f7`), and pull request 186, the unbound-title fix (`937f564`).
-- Not delivered: pull request 179 is open against main, so none of the decision-records work is on main. Pull request 189, which brings this repository's ledger up to D121, is open against the same branch.
+- Merged into main on 2 January 2027 at the owner's word: pull request 189, the ledger through D121, went into the branch of pull request 179 (`2dfbfbd`), and pull request 179 went into main (`2ea42b3`) after main was merged into it twice and CI passed on `552df24`.
+- Not on main: this page and the two decision records it links, which their own pull request carries.
 - Not released: no release of the pack was made or observed.
 - This repository's own ledger is still version 7. `migrate` has not been run on it.
 
 ## Follow-ups
 
-- The owner merges pull request 189, the pull request that carries this page, and then pull request 179.
+- The owner reviews the two decision records this page links and merges the pull request that carries them.
 - D121.2, open: record the nine findings as accepted limits once a recorder can take an owner's limit from this harness. The notes of D121 list all nine with the way out for each. Three follow from D117a (a lead's plan edit or local branch move can publish unchecked work), three are rare states with a documented exit (a launched title whose brief is lost, an answer dropped by `migrate --merge`, a finished task rerun after an upgrade), and three are in the permission checks (a push to a branch listed as off limits is not refused, an option's wording can contradict the grant it carries, and work the lead records as integrated can be pushed before its check).
 - The recorder cannot link an owner's letter that has words after it, or a reply to a card it did not store word for word. Those two refusals kept this run from closing as delivered or as accepted with limits. It also cannot confirm delivery of two cards this run claimed (D75, D76), so its stop check still refuses. Owner: whoever next works on the recorder. Next check: a run on this harness that closes as delivered.
 - The three task criteria not checked need their handoffs given to a verifier.
-- Run the orchestrating-work and pr-review-round trials on pull request 179's head before release, and give `decision-needed` a `trials.py`.
+- Run the orchestrating-work and pr-review-round trials on main before release, and give `decision-needed` a `trials.py`.
 - Seven advisories from the final check are deferred. Four concern when an unbound title binds, and three restate the gaps above.
 - Decide when to run `migrate` on this repository's ledger.
 - Two verifier conversations of the run stay open because their scenario scripts and logs are saved nowhere else, and the lead role is not released.
