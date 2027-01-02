@@ -45,13 +45,12 @@ Gaps:
 - Merged by the owner into the branch of pull request 179: pull request 180 (`417e686`) and pull request 187 (`540b3b6`). CI passed on `540b3b6`.
 - Merged by the owner into main: pull request 185, the quick-reply reader fix (`4fca2f7`), and pull request 186, the unbound-title fix (`937f564`).
 - Merged into main on 2 January 2027 at the owner's word: pull request 189, the ledger through D121, went into the branch of pull request 179 (`2dfbfbd`), and pull request 179 went into main (`2ea42b3`) after main was merged into it twice and CI passed on `552df24`.
-- Not on main: this page and the two decision records it links, which their own pull request carries.
+- Merged into main on 2 January 2027 at the owner's word: pull request 190, this page and the two decision records it links (`2ae2d2a`). CI passed on main.
 - Not released: no release of the pack was made or observed.
 - This repository's own ledger is still version 7. `migrate` has not been run on it.
 
 ## Follow-ups
 
-- The owner reviews the two decision records this page links and merges the pull request that carries them.
 - D121.2, open: record the nine findings as accepted limits once a recorder can take an owner's limit from this harness. The notes of D121 list all nine with the way out for each. Three follow from D117a (a lead's plan edit or local branch move can publish unchecked work), three are rare states with a documented exit (a launched title whose brief is lost, an answer dropped by `migrate --merge`, a finished task rerun after an upgrade), and three are in the permission checks (a push to a branch listed as off limits is not refused, an option's wording can contradict the grant it carries, and work the lead records as integrated can be pushed before its check).
 - The recorder cannot link an owner's letter that has words after it, or a reply to a card it did not store word for word. Those two refusals kept this run from closing as delivered or as accepted with limits. It also cannot confirm delivery of two cards this run claimed (D75, D76), so its stop check still refuses. Owner: whoever next works on the recorder. Next check: a run on this harness that closes as delivered.
 - The three task criteria not checked need their handoffs given to a verifier.
