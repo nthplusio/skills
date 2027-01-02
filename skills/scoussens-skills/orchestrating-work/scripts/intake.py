@@ -12,18 +12,20 @@ from pathlib import Path
 import re
 import subprocess
 
+import harness_facts
 import lifecycle
 import persistence as store
 from persistence import Refusal
 
 
 recorded_view = ContextVar("recorded_view", default=False)
-NUMBERED_REPLY = "Offer one button listing every numbered answer, such as D7a, D8b."
+NUMBERED_REPLY = "Offer one ready-made reply listing every numbered answer, such as D7a, D8b."
 CLAUDE = "Claude Code"
 TYPIST = "local-user"  # Claude Code records that a person typed a message, not which person.
 # Where a lead looks up its originals, and the reference that lists the exact forms.
 LOOKUP = {"Amp": ("amp-sources", "references/amp.md"), CLAUDE: ("claude-sources", "references/claude-code.md")}
-LAUNCH_CARD = "In the lead thread, show a new launch card and offer the exact option as a button with its goal ID."
+LAUNCH_CARD = ("In the lead conversation, show a new launch card and offer the exact option as a ready-made reply with "
+               "its goal ID.")
 
 
 def all_recommended(words):
@@ -120,11 +122,12 @@ def amp_originals(thread, owner, since):
                                 check=True, timeout=EXPORT_SECONDS)
         export = json.loads(result.stdout)
     except subprocess.TimeoutExpired:
-        raise Refusal(f"amp threads export did not finish in {EXPORT_SECONDS} seconds; nothing was verified. A long "
-                      "thread needs about 2 GB of free memory to export. Stop heavy jobs or move large files out of "
-                      "/tmp, which an orb keeps in memory, then retry") from None
+        raise Refusal(f"the export of the lead conversation did not finish in {EXPORT_SECONDS} seconds; nothing was "
+                      "verified. A long conversation needs about 2 GB of free memory to export. Stop heavy jobs or move "
+                      "large files out of temporary storage that is held in memory, then retry") from None
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise Refusal("cannot verify the Amp owner or full lead thread export; restore access and retry amp-sources") from None
+        raise Refusal("cannot verify the owner or the full export of the lead conversation; restore access and retry the "
+                      "source lookup your adapter reference names") from None
     return classify_amp(export, thread, owner, since)
 
 
@@ -178,7 +181,7 @@ def classify_amp(export, thread, owner, since):
             or export.get("hasMore", False) is not False or not isinstance(export.get("meta", {}), dict)
             or export.get("meta", {}).get("deleted")
             or not isinstance(export.get("messages"), list) or not all(isinstance(m, dict) for m in export["messages"])):
-        raise Refusal("cannot verify the Amp owner or full lead thread export")
+        raise Refusal("cannot verify the owner or the full export of the lead conversation")
     created, observed = moment(since), datetime.now(timezone.utc)
     ids = Counter(m["protocolMessageID"] for m in export["messages"] if text(m.get("protocolMessageID")))
     messages = []
@@ -202,7 +205,8 @@ def classify_amp(export, thread, owner, since):
         at = moment(message.get("createdAt"))
         if at >= created and (type(version) is not int or version < 0 or message.get("deleted")
                               or message.get("truncated") or at > observed):
-            raise Refusal("incomplete or ambiguous original in the lead conversation; retry amp-sources")
+            raise Refusal("incomplete or ambiguous original in the lead conversation; retry the source lookup your "
+                          "adapter reference names")
         visible = [c for c in content if c.get("hidden") is not True]
         if meta.get("fromVoiceCall") is True:
             if any(c.get("type") != "text" or not isinstance(c.get("text"), str) for c in content):
@@ -259,7 +263,7 @@ def claude_snapshot(run):
 
     session = os.getenv("CLAUDE_CODE_SESSION_ID")
     if not leads(run, session):
-        raise Refusal("original host observation requires the active lead in its own Claude Code session")
+        raise Refusal("original host observation requires the active lead in its own session")
     lead, goal = run.lead, run.goal["id"]
     originals, prompts, rewound, timeline = _read_originals.get()(claude_messages.conversation, session, TYPIST)
     messages = [m.copy() for m in originals if moment(m["at"]) >= moment(lead["createdAt"])]
@@ -276,11 +280,11 @@ def amp_snapshot(run):
     """Ordinary requests carry no permission. Only a whole, unedited message can supply a control."""
     thread, owner = os.getenv("AMP_CURRENT_THREAD_ID"), os.getenv("AMP_USER_ID")
     if not leads(run, thread) or not text(owner):
-        raise Refusal("original host observation requires the active lead in its own authenticated Amp thread")
+        raise Refusal("original host observation requires the active lead in its own authenticated conversation")
     lead, goal = run.lead, run.goal["id"]
     owners = {p["principal"] for p in lead["principals"] if p["host"] == "Amp" and p["goal"] == goal}
     if owners and owner not in owners:
-        raise Refusal("the current Amp account does not own this goal")
+        raise Refusal("the current account does not own this goal")
     host = {"host": "Amp", "lead": lead["id"], "lineage": lead["lineage"], "ownershipRevision": lead["ownershipRevision"],
             "owners": {goal: [owner]}}
     if recorded_view.get():
@@ -336,7 +340,10 @@ READERS = {CLAUDE: claude_snapshot, "Amp": amp_snapshot}
 
 def lead_host(run):
     """The host whose own record of the lead conversation this command can read, or None."""
-    handle = getattr(run, "lead", {}).get("handle")
+    return session_host(getattr(run, "lead", {}).get("handle"))
+
+
+def session_host(handle):
     if text(handle):
         if os.getenv("CLAUDE_CODE_SESSION_ID") == handle:
             return CLAUDE
@@ -344,23 +351,137 @@ def lead_host(run):
             return "Amp"
 
 
+def adapter_file(root, lead):
+    """(what the file ORCHESTRATE_OBSERVATIONS names holds, None) when it is this lead's, (None, what is wrong with it)
+    when it cannot be used, and (None, None) when the variable names no file."""
+    named = os.getenv("ORCHESTRATE_OBSERVATIONS")
+    if not named:
+        return None, None
+    path = Path(named)
+    try:
+        if not path.is_absolute():
+            fault = "is not an absolute path"
+        elif not path.is_file():
+            fault = "does not exist or is not a file"
+        elif Path(root).resolve() in path.resolve().parents:
+            fault = "is inside the repository"
+        else:
+            host = json.loads(path.read_bytes())
+            if not (isinstance(host, dict) and text(host.get("host")) and isinstance(host.get("owners"), dict)):
+                fault = "does not hold a host name and the goals' owners"
+            elif host.get("lead") != lead:
+                fault = "is for another lead"
+            else:
+                return host, None
+    except (OSError, ValueError, TypeError):
+        fault = "cannot be read as JSON"
+    return None, f"ORCHESTRATE_OBSERVATIONS names a file that {fault}"
+
+
+def own_adapter(root, lead):
+    """The file the lead's adapter names, when it is this lead's; else None. adapter() checks the rest of it before
+    anything is read from it."""
+    return adapter_file(root, lead)[0]
+
+
+def adapter_fault(run):
+    """What is wrong with the file named for this run's lead, or None."""
+    return adapter_file(run.meta.get("root"), getattr(run, "lead", {}).get("id"))[1]
+
+
+def built_in(harness, saved):
+    """The reader of this recorder's own that the harness name means, by the names discovery saved, or None."""
+    key = harness_facts.find(saved, harness)
+    known = {harness_facts.slug(harness), *(harness_facts.names(key, saved[key]) if key else ())}
+    return next((name for name in READERS if harness_facts.slug(name) in known), None)
+
+
+def adapter_fact(saved, harness):
+    """(the saved key that name means, what discovery records there as evidence.adapter), either None when it has none."""
+    key = harness_facts.find(saved, harness)
+    facts = saved[key] if key else None
+    evidence = facts.get("evidence") if isinstance(facts, dict) else None
+    return key, evidence.get("adapter") if isinstance(evidence, dict) else None
+
+
+def set_up_for(run):
+    """The built-in reader of the harness init recorded, or None for another harness. A run that recorded no name,
+    as one set up without --harness, means Amp's: its reader was tried before runs recorded one."""
+    harness = run.meta.get("harness")
+    try:
+        if harness is None:  # the lead's one inbox reads a view of its runs, which carries no harness
+            harness = json.loads((Path(run.workspace) / "state.json").read_bytes())["run"]["harness"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Amp"
+    if harness == "unknown":
+        return "Amp"
+    try:
+        saved = (harness_facts.load(run.meta["root"]) or {}).get("harnesses", {})
+    except ValueError:
+        saved = {}
+    return built_in(harness, saved)
+
+
+def reader_for(harness, saved, writer, adapter=None):
+    """What init records as the run's reader: whether the lead's conversation can be read there, by this recorder or
+    through the harness's adapter, which adapter is when init found its file. None, which takes nothing on the lead's
+    word, when init was not told the harness."""
+    if adapter or session_host(writer):  # one can read it now, whatever the harness was called
+        return True
+    if harness == "unknown":
+        return None
+    if text(adapter_fact(saved, harness)[1]):
+        return True
+    return built_in(harness, saved) is not None
+
+
+def takes_leads_word(run):
+    """Whether delivery and design rulings rest on the lead's word here. The run decided it when it was set up, and
+    nothing in the environment loosens that: a named adapter file only tightens it, and one that cannot be used never
+    falls back to the word. A run with no record takes neither."""
+    return run.meta.get("reader") is False and not os.getenv("ORCHESTRATE_OBSERVATIONS")
+
+
+# What rests on the lead's word is recorded under this host. It never carries a grant, control or limit.
+LEDGER = "ledger"
+NEVER_SENT = "absent"  # as a receipt: the claimed message was never sent
+
+
+def listed(claim, ref):
+    """The delivery entry for a claim when the receipt is all there is."""
+    return {"id": ref, "claim": claim["id"], "to": claim["destination"], "card": claim["card"], "at": claim["at"],
+            "where": ref, "state": "absent" if ref == NEVER_SENT else "delivered", "complete": True}
+
+
+def ledger_proof(run, entry, principal, conversation, part, source):
+    """The ledger's own record of an answer or a veto, for --purpose design and nothing else."""
+    ruling = entry["ruling"]
+    conversation = conversation or run.lead["handle"]
+    source = ruling["where"] or source  # an import or veto may not say where
+    return {"id": identity(LEDGER, conversation, source, part), "host": LEDGER, "conversation": conversation,
+            "source": source, "part": part, "author": principal, "at": ruling["at"],
+            "observedAt": datetime.now(timezone.utc).isoformat(), "revision": "0",
+            "digest": hashlib.sha256(ruling["text"].encode()).hexdigest(),
+            "ownershipRevision": run.lead["ownershipRevision"], "restrictions": None,
+            "permission": {"kind": "veto" if entry["status"] == "vetoed" else "ruling", "goal": run.goal["id"],
+                           "scope": "goal", "purpose": "design", "decision": entry["id"]}}
+
+
 def adapter(run):
     """Only the lead's adapter sets this environment. No command accepts a path or a claim of authorship."""
     live = lead_host(run)
-    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or os.getenv("AMP_CURRENT_THREAD_ID")):
+    # A variable another conversation left behind sends no run of another harness to that harness's reader.
+    inherited = not live and os.getenv("AMP_CURRENT_THREAD_ID") and set_up_for(run) == "Amp"
+    if "ORCHESTRATE_OBSERVATIONS" not in os.environ and (live or inherited):
         return READERS[live or "Amp"](run)
-    path = Path(os.getenv("ORCHESTRATE_OBSERVATIONS", ""))
+    host, fault = adapter_file(run.meta["root"], run.lead["id"])
     try:
-        if not path.is_absolute() or not path.is_file() or Path(run.meta["root"]).resolve() in path.resolve().parents:
+        if host is None:
             raise ValueError
-        host = json.loads(path.read_bytes())
-        if isinstance(host, dict):
-            for key in ("ampTimeline", "prompts", "rewound"):  # Only a built-in reader can supply these.
-                host.pop(key, None)
-        if (not isinstance(host, dict) or not text(host.get("host")) or host.get("lead") != run.lead["id"]
-                or host.get("lineage") != run.lead["lineage"]
+        for key in ("ampTimeline", "prompts", "rewound"):  # Only a built-in reader can supply these.
+            host.pop(key, None)
+        if (host.get("lineage") != run.lead["lineage"]
                 or host.get("ownershipRevision") != run.lead["ownershipRevision"]
-                or not isinstance(host.get("owners"), dict)
                 or not isinstance(host["owners"].get(run.goal["id"], []), list)):
             raise ValueError
         for key in ("messages", "rules", "ranges", "deliveries", "destinations"):
@@ -368,7 +489,8 @@ def adapter(run):
                 raise ValueError
     except (OSError, ValueError, TypeError):
         raise Refusal("original host observation unavailable for this ownership revision; retain the proposal "
-                      "with intake and ask once for confirmation through a verifiable channel")
+                      "with intake and ask once for confirmation through a verifiable channel"
+                      + (f". {fault}" if fault else ""))
     # A file never speaks for a lead conversation that can be read, whatever host it names.
     if live := live or next((name for name in READERS if name.casefold() == host["host"].casefold()), None):
         # Keep specialist evidence, but never let a saved control outlive its original.
@@ -464,7 +586,7 @@ def observe(run, source, conversation, part, principal, *, rule=False, words=Non
     if len(matches) != 1:
         if host["host"] in LOOKUP:
             command, forms = LOOKUP[host["host"]]
-            raise Refusal(f"run intake.py {command} <workspace> in the lead thread; use --source-ref with the "
+            raise Refusal(f"run intake.py {command} <workspace> in the lead conversation; use --source-ref with the "
                           "unedited owner's message ID and --principal with its author. For missing scope, ask for "
                           f"one direct confirmation in the form in {forms}")
         raise Refusal("need one matching original host observation; reconcile missing or conflicting sources")
@@ -534,6 +656,72 @@ def grant_source(run, args):
     return proof
 
 
+def picked(run, proof):
+    """The option of the card an answer picks, or None."""
+    import amp_cards
+    import decisions
+    import quality
+    permission = proof["permission"]
+    entry = quality.entry(run.ledger, permission.get("decision"))
+    if permission["kind"] != "ruling" or not entry or decisions.in_force(entry) != "ruling":
+        return None
+    letter = permission.get("choice")
+    if letter is None and proof["host"] == LEDGER:
+        chosen = decisions.details(run.ledger, entry["id"])["choice"]
+        letter = None if chosen is None else decisions.letter(chosen)
+    elif letter is None:  # an adapter that names no option: only a reply that is nothing but choices picks one
+        try:
+            letter = amp_cards.choices(entry["ruling"]["text"]).get(entry["id"])
+        except Refusal:
+            return None
+    return next((o for i, o in enumerate(entry["options"]) if decisions.letter(i) == letter), None)
+
+
+def option_text(option):
+    """An option's own words, without what the card prints after them."""
+    return getattr(option, "parts", {}).get("text", option)
+
+
+def letter_terms(run, proof):
+    """The grant stored on the option an answer picks, or None. The card printed it, so the owner read it."""
+    return getattr(picked(run, proof), "parts", {}).get("grant")
+
+
+def on_leads_word(run, proof):
+    """Whether nothing here shows the owner gave this answer, so it can carry no permission."""
+    return run.meta.get("reader") is False or proof["host"] in LOOKUP and "ampStamp" not in proof["permission"]
+
+
+def typed_line(run, terms):
+    return (f"`Allow {terms['action']} on {terms['target']} for goal {run.goal['id']}"
+            + (f" until {terms['until']}`" if "until" in terms else "`"))
+
+
+def check_letter_card(run, entry):
+    """Refuse a card whose letter could give nothing here, before the owner sees it."""
+    lines = [typed_line(run, option.parts["grant"]) for option in (entry or {}).get("options", [])
+             if getattr(option, "parts", {}).get("grant")]
+    if lines and run.meta.get("reader") is False:
+        raise Refusal(f"{entry['id']}: this run cannot read the owner's messages, so a letter gives no permission here. "
+                      f"Leave the grant out of the card and ask the owner to send this line alone: {' or '.join(lines)}")
+
+
+def grant_by_letter(run, data, proof):
+    """Record in data the grant a verified answer gives, as the owner's typed line would. Returns what to report."""
+    if not (terms := letter_terms(run, proof)):
+        return {}
+    action, target, until = terms["action"], terms["target"], terms.get("until")
+    if until and lifecycle.moment(until) <= datetime.now(timezone.utc):
+        return {"noGrant": f"{action} on {target} was allowed until {until}, which has passed; ask again if it is still needed"}
+    if on_leads_word(run, proof):
+        raise Refusal("the recorder cannot check this answer in the owner's own message, so the letter gives no permission. "
+                      f"Ask the owner to send this line alone and record it with grant: {typed_line(run, terms)}. To settle "
+                      f"the question itself, ask it on a card without the grant and supersede {proof['permission']['decision']}")
+    source = {"channel": "owner-direct", "ref": proof["source"], "observation": proof}
+    return {"grant": lifecycle.record_grant(data, proof["author"], action, target, source, until=until,
+                                            authenticated=True)[1]}
+
+
 def current_grants(run, data):
     """Verify whichever observation permits acting: the grant itself or the release of a prohibition."""
     host = None
@@ -548,14 +736,22 @@ def current_grants(run, data):
         if old := record.get("observation"):
             ref = record["source"] if denial else source["ref"]
             try:
-                host = host or adapter(run)
-                proof = observe(run, ref, old["conversation"], old["part"], grant["principal"],
-                                rule=source["channel"] == "host-rule", host=host)
-                if denial:
-                    lifecycle.check_revocation(grant, proof)
+                if old["permission"]["kind"] == "ruling":  # given by a card's letter
+                    import presentation
+                    proof = presentation.refresh(run, old)
+                    terms = letter_terms(run, proof) or {}
+                    if any(terms.get(k) != grant[held] for k, held in
+                           (("action", "action"), ("target", "target"), ("until", "validUntil"))):
+                        raise Refusal("the answer no longer gives this grant")
                 else:
-                    require(proof, kind="grant", action=grant["action"], target=grant["target"],
-                            recipient=grant["scope"], until=grant["validUntil"], effect=grant["effect"])
+                    host = host or adapter(run)
+                    proof = observe(run, ref, old["conversation"], old["part"], grant["principal"],
+                                    rule=source["channel"] == "host-rule", host=host)
+                    if denial:
+                        lifecycle.check_revocation(grant, proof)
+                    else:
+                        require(proof, kind="grant", action=grant["action"], target=grant["target"],
+                                recipient=grant["scope"], until=grant["validUntil"], effect=grant["effect"])
                 valid = same(old, proof)
             except (Refusal, lifecycle.LifecycleError):
                 valid = False
@@ -635,8 +831,10 @@ def control_time(event):
     return moment((event.get("observation") or event)["at"])
 
 
-def pauses(run):
-    """Replay the owner's order, keeping record order only for equal timestamps."""
+def pauses(run, live=True):
+    """Replay the owner's order, keeping record order only for equal timestamps. Without live, a release counts as the
+    run recorded it, unless that run noticed since that it no longer holds: a lead below cannot read the owner's messages
+    to the lead above, which adapter gives to that lead alone."""
     held = {}
     host = None
     controls = (e for e in run.goal.get("directives", []) if e["kind"] in ("pause", "resume"))
@@ -648,6 +846,10 @@ def pauses(run):
             held[scope] = {**held[scope], "disputedRelease": event["source"]}
             if not (old := event.get("observation")):
                 continue
+            if not live:
+                if event["source"] not in noticed(*goal_runs(run)):
+                    held.pop(scope)
+                continue
             try:
                 host = host or adapter(run)
                 fresh = observe(run, event["source"], old["conversation"], old["part"], event["principal"],
@@ -658,6 +860,56 @@ def pauses(run):
             if same(old, fresh):
                 held.pop(scope)
     return held
+
+
+def goal_runs(run):
+    """The workspace of every run of this run's goal, its own first."""
+    found = store.runs_of(store.records_of(run.workspace), {run.goal["id"]})[0] if hasattr(run, "goal") else []
+    return [run.workspace, *(path for path in found if path.resolve() != run.workspace.resolve())]
+
+
+def noticed(*workspaces):
+    """The releases and S4 answers these runs found changed or gone when they last read the owner's messages."""
+    found = set()
+    for path in (Path(workspace) / "noticed.json" for workspace in workspaces):
+        try:
+            found.update(json.loads(path.read_bytes())["releases"])
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, TypeError):
+            raise Refusal(f"{path} cannot be read; its lead deletes it, then runs next")
+    return found
+
+
+def notice(workspace, load):
+    """Keep, for the runs below, which releases of a pause or prohibition no longer hold here, and whether the newest
+    answer to S4 on a card does. A command that cannot read the owner's messages notices nothing. One that reads only what
+    the last resume saved adds releases, and never takes back.
+    The file stands apart from the run's token, so noticing makes no --seen stale."""
+    lifted = [g for g in lifecycle.load(workspace)["grants"] if g["effect"] == "deny" and g["revoked"]]
+    goal = store.lineage(workspace)[0]
+    released = lifted or any(e["kind"] == "resume" for e in goal.get("directives", []))
+    if not released and not goal.get("rulings"):
+        return
+    import directives
+    import stack
+    run = load(workspace)
+    if not (answer := stack.newest_answer(run)) and not released:
+        return
+    saved_only = adapter(run)["host"] == "Amp" and recorded_view.get()
+    found = {held["disputedRelease"] for held in pauses(run).values() if "disputedRelease" in held}
+    standing = {g["id"] for g in current_grants(run, {"grants": lifted}) if not g["revoked"]}
+    found |= {g["revoked"]["source"] for g in lifted if g["id"] in standing}
+    if answer and not saved_only:
+        try:
+            directives.authority(run, answer, "design")
+        except Refusal:
+            found.add(run.goal["rulings"][answer]["observation"]["source"])
+    before = noticed(run.workspace)
+    if saved_only:
+        found |= before
+    if found != before:
+        store.atomic_write(run.workspace / "noticed.json", store.encode({"schemaVersion": 1, "releases": sorted(found)}), False)
 
 
 def event_for(run, args, host):
@@ -799,7 +1051,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect owner intake without printing the owner's words.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("amp-sources").add_argument("workspace", type=Path)
-    commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this Claude Code session"
+    commands.add_parser("claude-sources", help="list the messages typed and the cards shown in this session"
                         ).add_argument("workspace", type=Path)
     confirm = commands.add_parser("confirm", help="render earlier design cards and rulings for the owner")
     confirm.add_argument("workspace", type=Path)
@@ -809,7 +1061,7 @@ def main(argv=None):
     query.add_argument("--handle", required=True)
     query.add_argument("--message-id", help="require coverage through this host event")
     query.add_argument("--recorded", action="store_true", help="local only after resume; requires --message-id")
-    query.add_argument("--tool", help="Amp hook only: check whether pending work blocks this command or these paths")
+    query.add_argument("--tool", help="passed by an adapter's hook: whether pending work blocks this command or these paths")
     args = parser.parse_args(argv)
     if args.command == "pending":
         try:

@@ -25,9 +25,13 @@ LEVELS = {
     "balanced": "Settle small, reversible details. Ask me about the rest.",
     "high": "Settle anything reversible that keeps the agreed result. Ask me about real tradeoffs.",
 }
-PUBLISH = (("Nothing leaves the workspace.", False, False),
-           ("Workers may push branches.", True, False),
-           ("Workers may push branches, and you may open pull requests. Merging still needs my approval.", True, True))
+PUBLISH = (("Nothing leaves the workspace.", {"pushBranches": False, "openPullRequest": False}),
+           ("Workers may push branches.", {"pushBranches": True, "openPullRequest": False}),
+           ("Workers may push branches, and you may open pull requests. Merging still needs my approval.",
+            {"pushBranches": True, "openPullRequest": True}),
+           ("All of that, and you may merge this goal's branches into its integration branch once each passes its "
+            "independent check and CI. Merging into the default branch needs my approval.",
+            {"pushBranches": True, "openPullRequest": True, "mergeStack": True}))
 ANSWER = re.compile(r"S([1-9])\s*(?:([a-d])(?![a-z0-9])|[=:]\s*([1-9][0-9]?)(?![a-z0-9]))", re.I)
 
 
@@ -104,8 +108,7 @@ def build(settings, git=True, lead=None):
     ]
     if git:
         questions.append({"id": "S4", "title": "What may leave the workspace?",
-                          "options": [(text, {"pushBranches": push, "openPullRequest": pr}) for text, push, pr in PUBLISH],
-                          "pick": 0})
+                          "options": list(PUBLISH), "pick": 0})
     if checker := other_checker(settings):
         questions.append({"id": "S5", "title": "Which model should check the work? Either way, a separate agent does it.",
                           "options": [(f"`{checker}`, a different model from the ones doing the work.", "different"),

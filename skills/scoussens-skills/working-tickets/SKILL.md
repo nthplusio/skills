@@ -82,6 +82,7 @@ logs. Follow a repository's tighter format when it has one.
 | Blocked | Name the precise dependency or decision, its owner when known, and the condition that unblocks it. Apply the supported blocked state/tag; otherwise leave an accurate comment. |
 | Unblocked | Clear only the obsolete blocker, take the legal next state, and continue. |
 | Paused or handed off | Record completed work, remaining work, evidence, and the next action; set the repository's appropriate waiting/ownership state. |
+| The owner or a reviewer corrects your work | Fix it, then add a check that fails if the mistake comes back: a type or lint rule where one fits, otherwise a test. Watch it fail on the mistake first. If nothing can check it, say why in the comment. |
 | Verification fails | Record the failure and next step; keep the ticket open at the appropriate state. |
 
 Example: “Reproduced the missing export on an empty result. The query is correct;

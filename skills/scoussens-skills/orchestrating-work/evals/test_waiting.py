@@ -141,7 +141,7 @@ class FollowUps(Checkpoint):
 
     def test_a_settled_run_is_not_complete_while_it_owes_work(self):
         self.start(task("a", pathsAllowed=[]), authority=CLOSES)
-        _, owed = self.ruled("demo/a")
+        ident, owed = self.ruled("demo/a")
         self.launch("a")
         self.finish("a")
         self.ok("close", "--handle-id", "T-a")
@@ -149,6 +149,7 @@ class FollowUps(Checkpoint):
         self.assertEqual(self.kinds_of(self.check(safe=False)), ["owed-follow-up"])
         self.assertIn(["follow-up", f"demo/{owed}"], self.resumed_items())
         self.decide("drop", owed, "--reason", "the owner moved the export to the next release")
+        self.decide("consequence", ident, "--kind", "none", "--what", "The next release carries the export")
         self.ok("report")
         self.assertEqual(self.check()["verdict"], "complete")
 
@@ -167,7 +168,7 @@ class SiblingFollowUps(acceptance.GoalRuns):
         self.use("first")
         self.assertTrue(self.wide()["accepted"])
         self.ledger = self.root / ".nthplusio-skills/decisions.json"
-        ident = self.decide("add", "--question", "Export both dates?", *base.FIELDS).split()[0]
+        ident = self.decide(*base.asked("Export both dates?")).split()[0]
         self.decide("shown", ident, "--where", "reply 1")
         self.decide("answer", ident, "--source", "owner", "--where", "reply 2", "--ruling", "Export both.")
         owed = self.decide("consequence", ident, "--kind", "work", "--what", "Export both dates",

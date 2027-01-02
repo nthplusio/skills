@@ -8,7 +8,7 @@ Create the integration branch from the observed commit of `baseBranch` before th
 
 ## Back up committed work separately from private recovery
 
-Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. Confirm the owner's grant covers the destination, branch and frequency. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
+Commit each checked integration on the lead branch. Before pushing, inspect the outgoing history for private records, credentials and unrelated changes. The kickoff answer covers one named branch of this run, and only commits already there, commits `integrate` recorded and the run's plan record commits. The default and base branches always take a grant. A backup request alone does not select `main`. Without permission, report the local commit and what remains uncommitted.
 
 For an authorized backup, follow [the effect protocol](lifecycle.md) with `--intend push --target <remote>/<branch> --commit <full SHA>`. Push only that SHA after `--check`. A pending push blocks another to the same target. After settlement, a different SHA can have its own intent if permission still applies. After a push or an interrupted attempt, read back the branch before settling:
 
@@ -31,7 +31,7 @@ Take tasks from `toIntegrate` in dependency order.
 
 1. Fetch the task's branch.
 2. Run `run.py receipt <workspace> --task <name>`, with `--ref` when the work is not on the task's branch. It confirms the ref descends from the commit the task started from, and that every changed path is inside `pathsAllowed` and outside `pathsForbidden`. A failed receipt goes back to the worker with the list it prints.
-3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash.
+3. Merge into the integration branch, keeping the worker's commits. `integrate` refuses a commit that does not contain the task's branch, so do not squash. It also refuses one that brings commits nobody recorded, those under the task's starting commit included, so record your own fix as a task's work first. It reads no remote; the push does, and a local base ahead of the remote stops it. The recorder proves what Git and its records show, and takes the starting commit as you state it.
 4. Run a build or type check and the tests of files both sides changed. Checks that passed on a worker's branch say nothing about the merged result, so run the full suite once after the last merge of the [group](verification.md#who-runs-what).
 5. Record it: run `next` for a current token, then `run.py integrate <workspace> --writer <you> --seen <token> --task <name> --commit <merge commit>`.
 6. Start dependent tasks from the new integration commit, and pass it to `dispatch` as `--start-commit`.
@@ -63,6 +63,19 @@ When the owner's process lands each task through its own pull request, the base 
 
 The receipt compares the paths those commits changed with the task's `pathsAllowed` and `pathsForbidden`, and refuses a commit that is not on the base branch or that the task already started from. It cannot show that all of the branch landed, so read the pull request's own state for that. Start dependent tasks from the landed commit.
 
+## Merge a stacked branch
+
+Moving a task's branch to work its worker did not hand off, or any of a pull request's commits to its base, is a merge, even by push. The recorder takes your plan edits and local branches as your word, and checks pushes, openings and merges against them. With `authority.mergeStack`, merge a branch into one this run pushed once `integrate` has recorded every task on it, passed independent checks that name full commits hold everything it brings, and CI passed on its head. After a merge into it, check its new head. Follow [the effect protocol](lifecycle.md) with:
+
+```
+--intend merge --target <integration branch> --source <branch> --commit <its head SHA> \
+  --ci-passed '{"commit": "<its head SHA>", "source": "<link>", "checks": {"tests": "passed", "lint": "passed"}}'
+```
+
+Read the results for that commit from your CI service, or run its commands and name the saved log as `source`. List every check with its real result; only `passed` counts.
+
+After `--check`, merge exactly that commit and push the result under this effect.
+
 ## Bind the final check to a commit
 
 A final check passes for one commit, not for a branch. When the run's root is in a Git repository, `dispatch` records the commit the check was sent to check, its candidate, and the recorder judges the pass against that commit.
@@ -86,4 +99,4 @@ A final check passes for one commit, not for a branch. When the run's root is in
 
 ## Finish
 
-Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.
+Run the final check on the integration branch (step 7 of the skill). Update the branch against the base under the repository's own policy and rerun what that touched. Opening the pull request, merging it and deleting worker branches are separate actions; do each only with the authority you settled in step 1, and confirm no agent still has work on a branch before you delete it. Record an opening with `--intend open-pr --target <head branch> --base <base branch>`; it counts, with every head on record, until the head branch is deleted from the remote. Close worker agents as `toClose` lists them (step 6 of the skill), after fetching what `closing.retain` names.

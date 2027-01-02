@@ -322,9 +322,13 @@ def first_refusal(snapshot, assignment, handle, stage, at):
                       "delete its hold, run sync and then next")
     if asks := assignment["asks"]:
         which = "; ".join(f"{ask['id']} ({' '.join(ask['question'].split())})" for ask in asks)
+        ids = [ask["id"] for ask in asks]
+        if all(ask.get("toConfirm") for ask in asks):
+            return refuse("decision", f"{name} waits on decision {which}, answered in the owner's own words and not "
+                          f"yet confirmed; {stop}follow the step next gives for it first", decisions=ids)
         return refuse("decision", f"{name} waits on decision {which}, which the owner has to answer first; "
                       f"{stop}see it with `{snapshot['listDecisions']}`, and once the owner has answered it, run next",
-                      decisions=[ask["id"] for ask in asks])
+                      decisions=ids)
     if name in snapshot["heldForReview"]:
         return refuse("decision-review", f"{name} depends on a changed decision; {stop}review-decisions before launching")
     if authority := snapshot["authorityHolds"].get(name):
@@ -515,7 +519,7 @@ class View:
             "here": here, "pool": pool,
             "environmentFacts": next((o for o in reversed(run.starts.observations) if o.get("environments")), {}),
             "profile": lifecycle.model_profile(run.settings), "writer": run.meta["writer"],
-            "claims": claims, "disposals": disposals, "push": (run.meta["authority"] or {}).get("pushBranches"),
+            "claims": claims, "disposals": disposals, "push": (run.may() or {}).get("pushBranches"),
             "retained": {h for h, r in run.retention().items() if r["pending"]},
             "elsewhere": pool["used"] - pool["byRun"].get(here, 0),
             "limits": limits, "hoursLeft": run.hours_left(),
@@ -660,7 +664,7 @@ class View:
                      if other != name and (glob := path_clash(paths, theirs))]
         assigned = None
         if recording and facts["inventory"] and task and issued and binding and binding.get("plan") != plan:
-            assigned = quality.current_assignment(run, name, issued)
+            assigned = quality.current_assignment(run, name, issued, state.get("inbox") or {})
         criteria = None
         if issued and task and facts["inventory"] and not recording and not run.ledger_fault:
             criteria = quality.sha(quality.block(run.quality, run.plan, run.ledger, name, issued))

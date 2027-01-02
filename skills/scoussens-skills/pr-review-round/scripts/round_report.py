@@ -49,7 +49,6 @@ Piping the result into the artifact build is the point; read it with jq to spot
 check, e.g. `jq -r '.[] | "\\(.number) \\(.verdict) \\(.reviewed_at)"' /tmp/round.json`
 """
 import json
-import hashlib
 import os
 import subprocess
 import sys
@@ -58,11 +57,12 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import ledger
 from merge_queue import queue_state
 from pr_history import normalize
 from review_config import resolve as review_config
 from review_requests import reconcile, effective_reviews
-from ledger import (assessment_history, gh_said, marker_current, validate_assessment, target_state, waiting,
+from ledger import (assessment_history, gh_said, instant, marker_current, validate_assessment, target_state, waiting,
                     waiting_lines, writes as ledger_writes)
 from freshness import classify, live_from_view
 from branch_rules import gate_lines
@@ -174,7 +174,11 @@ def my_review_of(reviews, who, head):
             "at_head": bool(commit) and commit == head, "dismissed": review["state"] == "DISMISSED"}
 
 
-def merge_evidence(pr, assessments, reviews, gaps, writes=()):
+def reviewed_at(item):
+    return item['carried'].get('at') if item.get('carried') else item['assessed_at']
+
+
+def merge_evidence(pr, assessments, reviews, gaps, writes=(), policy=None):
     """A missing local record is not evidence that nobody reviewed a head."""
     merged_at = pr.get("mergedAt")
     def timing(at):
@@ -192,10 +196,32 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
     unknown = any(g in gaps for g in ("reviews", "history-collection"))
     # Each reviewer's latest decisive review that could have gated the merge:
     # an approval withdrawn before the merge, or given after it, did not.
-    standing = [r for r in effective_reviews([r for r in reviews if timing(r.get("submittedAt")) != "after merge"]).values()
+    unknown |= any(r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and
+                   timing(r.get("submittedAt")) not in ("before merge", "after merge") for r in reviews)
+    effective = effective_reviews([r for r in reviews if timing(r.get("submittedAt")) == "before merge"])
+    standing = [r for r in effective.values()
                 if r.get("state") == "APPROVED" and r.get("commitOid") == head]
+    pinned = [a for a in assessments if a["head"] == head]
+    prior = max((a for a in reversed(pinned) if timing(reviewed_at(a)) == "before merge"),
+                key=lambda a: instant(reviewed_at(a)), default={})
+    outstanding = [d["summary"] for d in prior.get("decisions", []) if d["kind"] != "ready"
+                   and timing((d.get("waiver") or {}).get("at")) != "before merge"]
+    outstanding.extend(f"Changes requested by {actor}" for actor, r in effective.items()
+                       if r.get("state") == "CHANGES_REQUESTED" and r.get("commitOid") == head)
+    if prior:
+        import risk_proof
+        try:
+            required = risk_proof.required(prior, policy or {"references": {}})
+        except ValueError:
+            outstanding.append("Proof requirements unknown")
+        else:
+            if "independent" in required and not ledger.independent_clearance(prior):
+                outstanding.append("Independent review pending")
     merger = pr.get("mergedBy")
     return {
+        "premerge_assessment": bool(prior), "open_at_merge": outstanding,
+        "later_findings": [d["summary"] for a in pinned if timing(reviewed_at(a)) == "after merge"
+                           for d in a["decisions"] if d["kind"] != "ready"],
         "merged_by": merger.get("login") if isinstance(merger, dict) else merger,
         # None when reviews could not be read: unknown is not "nobody approved".
         "human_approval_at_head": None if unknown else any((r.get("author") or {}).get("type") == "User" for r in standing),
@@ -203,8 +229,9 @@ def merge_evidence(pr, assessments, reviews, gaps, writes=()):
                               for r in standing],
         "landing_requests": [{"action": w.get("action"), "at": w.get("at")} for w in writes
                              if w.get("number") == pr.get("number") and w.get("head") == head
-                             and w.get("action") in ("enqueue", "enable-auto-merge", "stack-merge")],
-        "local_assessments": [{"at": a["assessed_at"], "timing": timing(a["assessed_at"]),
+                             and timing(w.get("at")) == "before merge"
+                             and w.get("action") in ("enqueue", "enable-auto-merge", "stack-merge", "land-own-pr", "requeue")],
+        "local_assessments": [{"at": reviewed_at(a) or "Unknown", "timing": timing(reviewed_at(a)),
                                "provenance": a.get("provenance") or "Saved local assessment"}
                               for a in assessments if a["head"] == head],
         "exact_head_reviews": [{"actor": (r.get("author") or {}).get("login"),
@@ -244,22 +271,17 @@ def main():
         policy = review_config(".", config_path)
     except (ValueError, OSError) as error:
         sys.exit(f"review configuration error: {error}")
+    slug = repo_slug()
+    if not slug:
+        sys.exit(f"could not resolve repo: {gh_said(_gh_error)} -- check auth and network")
+    started = ledger.open_round(base, slug)
+    rid = (started or {}).get("round")
     if since is None:
-        prev = None
-        try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import ledger
-            prev = ledger.last_round(base)
-        except Exception:
-            prev = None
-        try:
-            started = ledger.open_round(base)
-        except Exception:
-            started = None
+        prev = ledger.last_round(base, slug)
         ended = (prev or {}).get("ended_at")
         start = (started or {}).get("started_at")
         # A round closed after the open one began would cut off the open round's earliest writes.
-        if ended and not (start and start < ended):
+        if ended and not (start and instant(start) < instant(ended)):
             since = ended
             print(f"[since] previous round ended {since} -- using that as the "
                   f"round boundary", file=sys.stderr)
@@ -274,16 +296,14 @@ def main():
                   f"12h window ({since}). Merged PRs listed below may predate "
                   f"this round.", file=sys.stderr)
     who = who or me()
-    slug = repo_slug()
-    if not slug:
-        sys.exit(f"could not resolve repo: {gh_said(_gh_error)} -- check auth and network")
     tickets = json.loads(tickets_path.read_text()) if tickets_path else {"repository": slug, "prs": {}}
     if tickets["repository"] != slug:
         sys.exit("tracker evidence belongs to a different repository")
 
     saved = assessment_history(slug)
-    # Assessed in this round: recorded since the boundary, or supplied as this round's file.
-    assessed_now = {a["number"] for a in saved if (a.get("recorded_at") or "") >= since}
+    current = ledger.round_assessments(saved, rid)
+    # The posting window can include other rounds. A supplied file is a proposal, not a ledger entry.
+    assessed_now = set(current) if rid else {a["number"] for a in saved if instant(a.get("recorded_at")) >= instant(since)}
     supplied_numbers = set()
     if assessments_path:
         supplied = json.loads(assessments_path.read_text())
@@ -293,8 +313,9 @@ def main():
             validate_assessment(assessment)
         saved += supplied["assessments"]
         supplied_numbers = {a["number"] for a in supplied["assessments"]}
-        assessed_now |= supplied_numbers
-    saved.sort(key=lambda a: datetime.fromisoformat(a["assessed_at"].replace("Z", "+00:00")).timestamp())
+        if not rid:
+            assessed_now |= supplied_numbers
+    saved.sort(key=lambda a: instant(reviewed_at(a)))
     latest = {a["number"]: a for a in saved}
     recorded = ledger_writes(slug)
     # A dismissal's URL is the review it dismissed, which the helper did not post.
@@ -379,10 +400,10 @@ def main():
 
         mine = [r for r in reviews
                 if (r.get("author") or {}).get("login") == who
-                and (r.get("submittedAt") or "") >= since
+                and instant(r.get("submittedAt")) >= instant(since)
                 and r.get("state") != "PENDING"]
         # Latest first: the report wants this round's verdict, not the history.
-        mine.sort(key=lambda r: r.get("submittedAt") or "", reverse=True)
+        mine.sort(key=lambda r: instant(r.get("submittedAt")), reverse=True)
         # Not bounded by the round: an approval from an earlier round that a push
         # dismissed is exactly the review this has to notice.
         p["my_review"] = (None if "reviews" in evidence.get("failedFetches", [])
@@ -403,6 +424,8 @@ def main():
             "is_draft": bool(p.get("isDraft")),
             # None when no scope file was supplied: membership is unknown, not false.
             "in_scope": (n in scope) if scope is not None else None,
+            "round": rid,
+            "coverage": ledger.coverage_status(current.get(n), rid, p.get("headRefOid")),
             "merged_at": p.get("mergedAt"),
             "mergeable": p.get("mergeable"),
             "merge_state": p.get("mergeStateStatus"),
@@ -414,7 +437,7 @@ def main():
             "evidence_inputs": {
                 "target": pr_target,
                 "forge": p.get("updatedAt"),
-                "issues": hashlib.sha256(json.dumps(evidence.get("ticketEvidence", {}), sort_keys=True).encode()).hexdigest(),
+                "issues": ledger.ticket_revision(evidence.get("ticketEvidence", {})),
                 "policy": policy["revision"],
             },
             "queue_state": p["queue_state"],
@@ -447,7 +470,7 @@ def main():
                 }
                 for c in issue_comments
                 if (c.get("author") or {}).get("login") == who
-                and (c.get("createdAt") or "") >= since
+                and instant(c.get("createdAt")) >= instant(since)
             ],
         }
         proposal = latest.get(n)
@@ -460,10 +483,16 @@ def main():
         rec["requirements_gaps"] = requirement_gaps(evidence.get("ticketEvidence", {}))
         rec["assessment_history"] = [a for a in saved if a["number"] == n]
         if p.get("state") == "MERGED":
-            rec["merge_evidence"] = merge_evidence(p, rec["assessment_history"], reviews, evidence.get("failedFetches", []), recorded)
-            rec["merge_review_gap"] = not rec["merge_evidence"]["local_assessments"]
+            rec["merge_evidence"] = merge_evidence(p, rec["assessment_history"], reviews, evidence.get("failedFetches", []), recorded, policy)
+            found = rec["merge_evidence"]
+            rec["merge_review_gap"] = not found["premerge_assessment"]
+            if not found["landing_requests"]:
+                print(f'#{n} merged without a recorded round landing request', file=sys.stderr)
+            for key in ("open_at_merge", "later_findings"):
+                if found[key]:
+                    print(f'#{n} {key}: {", ".join(found[key])}', file=sys.stderr)
             if rec["merge_review_gap"]:
-                print(f'Merged head has no saved local assessment: #{n} {rec["head"]}; check linked assessments and exact-head reviews', file=sys.stderr)
+                print(f'Merged head has no saved local assessment before merge: #{n} {rec["head"]}; check linked assessments and exact-head reviews', file=sys.stderr)
         collected.append((rec, evidence))
         out.append(rec)
 
@@ -490,6 +519,8 @@ def main():
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
     print(f"\n{len(out)} PR(s) in this round ({summary})", file=sys.stderr)
+    if scope is not None:
+        print(ledger.coverage_summary(out), file=sys.stderr)
     print(f'Request reconciliation: {sum(r["handoffs"]["unhandled"] for r in out)} unhandled; '
           f'{sum(r["handoffs"]["coverage"] != "complete" for r in out)} PR(s) with unknown coverage. '
           'Local dispositions are not posted responses.', file=sys.stderr)
@@ -543,7 +574,7 @@ def main():
                 "earlier commit or outside GitHub does not show here. Report it as observed.", file=sys.stderr)
     outside = [f'#{r["number"]} {item.get("state", "comment")} {item["url"] or "(no URL)"}'
                for r in out for item in (*r["reviews"], *r["comments"]) if item["posted_by"] != "round"]
-    helper_posted = any(w.get("url") and w.get("action") != "dismiss" and (w.get("at") or "") >= since for w in recorded)
+    helper_posted = any(w.get("url") and w.get("action") != "dismiss" and instant(w.get("at")) >= instant(since) for w in recorded)
     if outside and not helper_posted:
         # Listing every item when the helper posted nothing would be a warning nobody reads.
         print(f"review_write.py RECORDED NO POST IN THIS ROUND'S WINDOW: all {len(outside)} review(s) and comment(s) from "
@@ -561,9 +592,7 @@ def main():
         # that fires on every round trains you to skip it.
         seen = {}
         try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import ledger
-            seen = ledger.heads(slug, before=since)
+            seen = ledger.heads(slug, before=rid or since)
         except Exception:
             seen = {}
         assessed = [n for n in unreviewed if n in assessed_now]

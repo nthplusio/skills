@@ -10,7 +10,8 @@ import uuid
 
 from test_acceptance import GoalRuns
 import test_intake
-from test_run import DECISIONS, SCRIPT
+from test_run import DECISIONS, SCRIPT, action, as_recorded, asked, decided, keep_version_7, revised
+import decisions  # test_run puts scripts/ on the path
 
 SESSION = "11111111-1111-4111-8111-111111111111"
 HUMAN = {"kind": "human"}
@@ -208,7 +209,7 @@ class ClaudeMessages(ClaudeSession):
         copy = self.file.parent.parent / "-other" / self.file.name
         copy.parent.mkdir()
         copy.write_text(self.file.read_text())
-        self.assertIn("one Claude Code session file", self.grant(ref, call=self.refused))
+        self.assertIn("one session file", self.grant(ref, call=self.refused))
         copy.unlink()
         self.grant(ref)
         self.file.unlink()
@@ -351,12 +352,80 @@ class ClaudeRequests(ClaudeSession):
         self.assertEqual([i["source"] for i in view["intake"]], [self.rows[0]["uuid"]])
 
 
+class ReadableNoReader(ClaudeSession):
+    """A run recorded with no reader, whose writer turns out to be a session the recorder can read."""
+    harness = "Codex"
+
+    def begin(self, slug, goal=None):
+        self.discover("Codex")
+        return super().begin(slug, goal)
+
+    def ledger(self, *args):
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        return [subprocess.check_output([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                                        env=self.env, text=True).strip() for command in as_recorded(ledger, args)][0]
+
+    def lead_resumes(self, handle):
+        subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", handle],
+                       env=self.env, capture_output=True, check=True)
+
+    def assert_word_refused(self, writer):
+        """Delivery on a bare receipt and a design ruling citing a reply the lead's session does not hold."""
+        def call(command, *args, **kwargs):
+            return (kwargs.get("call") or self.ok)(command, *args, "--writer", writer, "--seen",
+                                                   self.ok("next", writer=writer)["token"], writer=writer)
+
+        for question in ("Which time zone?", "Which calendar?"):
+            self.ledger(*asked(question, blocks=["one/dates"]))
+        self.ledger("render")
+        gaps = self.ok("next", writer=writer)["decisionQueue"]["gaps"]
+        call("review-decisions", "--impact", "Check the dates",
+             *[word for gap in gaps for word in ("--area", gap, "research", "dates")])
+        claim = call("claim-card", "--decision", "D1")["receipt"][0]["id"]
+        with self.subTest("delivery"):
+            call("reconcile-card", "--claim", claim, "--receipt", "made-up-link", call=self.refused)
+        self.ledger("shown", "D2", "--where", "made-up-link")
+        self.ledger("answer", "D2", "--ruling", "(a)", "--source", "owner", "--where", "made-up-reply")
+        with self.subTest("design ruling"):
+            call("link-ruling", "--decision", "D2", "--purpose", "design", "--source-ref", "made-up-reply",
+                 "--principal", "local-user", call=self.refused)
+        self.assertNotIn("rest on the lead's word", json.dumps(self.ok("next", writer=writer)))
+
+    def test_the_writers_readable_session_ends_the_leads_word(self):
+        self.say("Start the run")
+        self.lead_resumes(SESSION)
+        self.assert_word_refused(SESSION)
+        del self.env["CLAUDE_CODE_SESSION_ID"]  # and it stays so when the session can no longer be read
+        self.assertIs(self.state()["run"]["reader"], True)
+
+    def test_a_transfer_run_by_the_old_lead_leaves_the_new_one_no_word_to_give(self):
+        self.say("Start the run")
+        lead = json.loads(next((self.workspace.parent / "leads").glob("*.json")).read_text())["id"]
+        new = str(uuid.uuid4())
+        self.lead_resumes(SESSION)
+        ref = self.say(f"Allow transfer on {lead} for goal {self.goal} to {new}")
+        grant = self.grant(ref, "transfer", lead, "--recipient", new)["grant"]["id"]
+        self.observe()
+        checkpoint = self.ok("reconcile")["checkpoint"]
+        done = self.run_cli("transfer", "--from", SESSION, "--checkpoint", checkpoint, "--grant", grant,
+                            "--writer", new, "--seen", self.ok("next")["token"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.env["CLAUDE_CODE_SESSION_ID"] = new  # before the new lead's reconcile --entry
+        self.file = self.file.with_name(f"{new}.jsonl")
+        self.rows = []
+        self.say("Take over", sessionId=new)
+        self.lead_resumes(new)
+        self.assert_word_refused(new)
+
+
 class ClaudeSavedFile(test_intake.SavedFile, ClaudeSession):
     host, lead, principal = "Claude Code", SESSION, "local-user"
 
     def ledger(self, *args):
-        subprocess.run([sys.executable, "-B", DECISIONS, *args, "--ledger", self.root / ".nthplusio-skills/decisions.json"],
-                       env=self.env, capture_output=True, check=True)
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        for command in as_recorded(ledger, args):
+            subprocess.run([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                           env=self.env, capture_output=True, check=True)
 
     def type(self, words):
         self.before = self.say("Hello")
@@ -370,15 +439,15 @@ class ClaudeCards(ClaudeSession):
     options = ("Use UTC", "Keep local time")
 
     def ledger(self, *args):
-        return subprocess.check_output([sys.executable, "-B", DECISIONS, *args, "--ledger",
-                                        self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
+        ledger = self.root / ".nthplusio-skills/decisions.json"
+        return [subprocess.check_output([sys.executable, "-B", DECISIONS, *command, "--ledger", ledger],
+                                        env=self.env, text=True).strip() for command in as_recorded(ledger, args)][0]
 
     def ask(self, question="Which time zone?", options=options):
         """Record, claim and return the next card, without showing it."""
-        self.ledger("add", "--question", question, "--recommendation", options[0], "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", options[0], "--option", options[1], "--block", "one/dates")
+        self.ledger(*test_intake.ask_card(question, options))
         self.ledger("render")
-        self.key = "D" + str(len(json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"]))
+        self.key = "D" + str(len(decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"]))
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.claim = self.ok("claim-card", "--decision", self.key, *self.writer())["receipt"][0]["id"]
         return self.ledger("card", self.key)
@@ -407,6 +476,102 @@ class ClaudeCards(ClaudeSession):
             return self.quality("brief", "--task", "dates", "--decision", "D1")
         return super().brief(*args, **kwargs)
 
+    def test_a_line_for_a_choice_made_without_asking_is_confirmed_like_a_card(self):
+        self.ledger(*decided("Keep the newer date.", "Sources agree."))
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
+        self.ok("sync", seen=False)
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        line = self.ledger("card", "D1")
+        quoted = self.say(line)
+        self.assertIn("not a message of the lead's", self.deliver(quoted, call=self.refused))
+        ref = self.show(line)
+        self.assertEqual(self.listed(), [(ref, "card", None)])
+        self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
+        self.assertEqual(entry["shown"]["where"], ref)
+
+    def test_a_typed_veto_of_a_shown_line_is_recorded(self):
+        self.ledger(*decided("Keep the newer date.", "Sources agree."))
+        self.plan(self.research, self.review, rootSlug="one", repoUrl=None, baseBranch=None,
+                  acceptanceCriteria=["Do not invent a date"], decisionIds=["D1"])
+        self.ok("sync", seen=False)
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
+        self.deliver(self.show(self.ledger("card", "D1")))
+        ref = self.say("veto D1")
+        self.reply(ref, "veto D1")
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
+        self.assertEqual((entry["status"], entry["ruling"]["where"]), ("vetoed", ref))
+
+    def claim_again(self):
+        self.claim = self.ok("claim-card", "--decision", self.key, *self.writer())["receipt"][0]["id"]
+
+    def owed(self):
+        """What stop-check still asks the lead to do, as (action, subject)."""
+        report = json.loads(self.run_cli("stop-check").stdout)
+        return [(a["type"], a["subject"]) for a in report["refusals"]]
+
+    def test_a_card_whose_only_display_is_refused_is_released_and_claimed_again(self):
+        body = self.ask()
+        linked = self.show("See <https://example.org/notes>\n\n" + body)
+        self.assertIn("claim it again", self.deliver(linked, call=self.refused))
+        self.assertNotIn(("reconcile", self.claim), self.owed())
+        self.claim_again()
+        self.assertEqual(self.deliver(self.show(body))["receipt"]["state"], "delivered")
+
+    def test_a_card_never_sent_is_released_from_the_session_alone(self):
+        self.say("Go on")
+        body = self.ask()
+        self.assertIn(("reconcile", self.claim), self.owed())
+        self.assertEqual(self.deliver("absent")["receipt"]["state"], "absent")
+        self.assertNotIn(("reconcile", self.claim), self.owed())
+        self.claim_again()
+        ref = self.show(body)
+        self.assertIn(f"{ref} shows the card", self.deliver("absent", call=self.refused))
+        self.assertEqual(self.deliver(ref)["receipt"]["state"], "delivered")
+
+    def test_a_run_set_up_before_the_reader_was_recorded_keeps_its_claim(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
+        self.say("Go on")
+        self.ask()
+        path = self.workspace / "state.json"
+        state = json.loads(path.read_text())
+        state["run"].pop("reader", None)  # as the recorder wrote it before runs recorded this
+        path.write_text(json.dumps(state))
+        self.deliver("absent", call=self.refused)
+        self.assertIn(("reconcile", self.claim), self.owed())
+
+    def test_a_claim_on_a_replaced_question_blocks_nothing(self):
+        self.ask()
+        stale = self.claim
+        self.key = revised(self.ledger, "replace", "D1", now="A third source turned up.")
+        self.ledger("render")
+        self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
+        self.assertNotIn(("reconcile", stale), self.owed())
+        self.claim_again()
+
+    def test_a_recorded_reply_and_a_linked_ruling_hold_the_turn_until_followed_up(self):
+        self.deliver(self.show(self.ask()))
+        ref = self.say("D1b")
+        self.reply(ref, "D1b")
+        self.assertIn(("ruling-follow-up", "D1"), self.owed())
+        self.ledger("consequence", "D1", "--kind", "none", "--what", "The planned task covers it")
+        self.assertNotIn(("ruling-follow-up", "D1"), self.owed())
+        self.deliver(self.show(self.ask("Which calendar?", ("Solar", "Lunar"))))
+        ref = self.say("D2a")
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][1]
+        self.ledger("answer", "D2", "--ruling", "D2a", "--source", "owner", "--where", ref,
+                    "--at", self.rows[-1]["timestamp"])
+        self.assertNotIn(("ruling-follow-up", "D2"), self.owed())
+        self.ok("link-ruling", "--decision", "D2", "--purpose", "design", "--source-ref", ref, "--principal",
+                "local-user", "--part", "D2", *self.writer())
+        self.assertIn(("ruling-follow-up", "D2"), self.owed())
+        self.assertIn("Which calendar? Holds: ", self.quality("brief", "--task", "dates", "--decision", "D2").stdout)
+
     def test_an_answer_to_a_shown_card_releases_its_task_until_it_is_rewound(self):
         card = self.show(self.ask(), stop="tool_use")
         self.add(type="assistant", message={"role": "assistant", "stop_reason": "tool_use",
@@ -417,7 +582,7 @@ class ClaudeCards(ClaudeSession):
         self.assertEqual(self.listed(), [(card, "card", None), (ref, "ruling", "b")])
         self.reply(ref, "D1a", call=self.refused)
         self.reply(ref, "D1b")
-        entry = json.loads((self.root / ".nthplusio-skills/decisions.json").read_text())["entries"][0]
+        entry = decisions.load(self.root / ".nthplusio-skills/decisions.json")["entries"][0]
         self.assertEqual((entry["status"], entry["ruling"]["text"], entry["ruling"]["where"]), ("answered", "D1b", ref))
         self.add(type="system", subtype="compact_boundary", parentUuid=None, logicalParentUuid=ref)
         subprocess.run([sys.executable, "-B", str(SCRIPT), "resume", "--root", self.root, "--handle", SESSION],
@@ -433,6 +598,7 @@ class ClaudeCards(ClaudeSession):
         self.ok("reserve", "--task", "dates")
 
     def test_an_earlier_answer_without_a_letter_can_be_confirmed(self):
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")
         def confirm():
             return subprocess.run([sys.executable, "-B", SCRIPT.with_name("intake.py"), "confirm", self.workspace, "D1"],
                                   env=self.env, capture_output=True, text=True)
@@ -441,8 +607,7 @@ class ClaudeCards(ClaudeSession):
             return call("link-ruling", "--decision", "D1", "--part", "D1", "--purpose", "design", "--source-ref", ref,
                         "--principal", "local-user", *self.writer())
 
-        self.ledger("add", "--question", "Which time zone?", "--recommendation", "Use UTC", "--why", "Dates differ",
-                    "--now", "Unsettled", "--option", "Use UTC", "--option", "Keep local time", "--block", "one/dates")
+        self.ledger(*test_intake.ask_card("Which time zone?", ("Use UTC", "Keep local time")))
         self.ledger("render")
         card = self.show(self.ledger("card", "D1"))
         self.ledger("shown", "D1", "--where", card, "--at", self.rows[-1]["timestamp"])
@@ -527,15 +692,15 @@ class ClaudeCards(ClaudeSession):
         done = self.quality(*amend, "--text", new)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("already made its change", self.quality(*amend, "--text", new).stderr)
-        self.ledger("add", "--question", "Change requirement R1?", "--recommendation", "Yes", "--why", "Sources differ", "--now",
-                    "Unsettled", "--option", f"Change to: {old}", "--option", f"Keep: {new}", "--block", "one/dates")
+        self.ledger(*asked("Change requirement R1?", (f"Change to: {old}", f"Keep: {new}"), because="It fits.",
+                           why="Sources differ", now="Unsettled", blocks=["one/dates"]))
         self.ledger("render")
         self.assertIn("run <workspace>", self.refused("claim-card", "--decision", "D2", *self.writer()))
 
     def test_a_card_can_ask_for_one_exact_command(self):
         words = f"Allow push on feature for goal {self.goal} run one"
-        self.ledger("add", "--question", "Allow the push?", "--recommendation", "Allow it", "--why", "The branch is ready",
-                    "--now", "Not pushed", "--step", f"Send `{words}`.", "--if-wait", "It stays local", "--block", "one/dates")
+        self.ledger(*action("Allow the push?", f"Send `{words}`.", because="Allow it", why="The branch is ready",
+                            now="Not pushed", if_wait="It stays local", blocks=["one/dates"]))
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         self.claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]["id"]
@@ -546,8 +711,8 @@ class ClaudeCards(ClaudeSession):
         self.reply(ref, words)
 
     def test_done_answers_a_card_of_steps(self):
-        self.ledger("add", "--question", "Can the check read the branch?", "--recommendation", "Grant access", "--why",
-                    "The check needs it", "--now", "Refused", "--step", "Grant read access", "--block", "one/dates")
+        self.ledger(*action("Can the check read the branch?", "Grant read access", because="Grant access",
+                            why="The check needs it", now="Refused", blocks=["one/dates"]))
         self.ledger("render")
         self.ok("review-decisions", "--impact", "Check the dates", "--area", "R1", "research", "dates")
         claim = self.ok("claim-card", "--decision", "D1", *self.writer())["receipt"][0]

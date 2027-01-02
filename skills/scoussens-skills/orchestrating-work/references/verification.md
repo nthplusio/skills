@@ -20,6 +20,20 @@ Keep a whole-run final check as well when the run holds any work outside the gro
 
 A task that lists a check in `dependsOn` starts only while the check's pass covers the latest version of everything the check covers. If you add work to the check, or rework something it covers, the task appears under `next.waiting` and the check under `next.retry` once that work is finished. Run the check again to free the task. Work outside the check never holds the task, even when it makes the check's pass stale for the run as a whole.
 
+## Evidence strong enough to pass
+
+Each criterion needs evidence of a set strength. A verdict below it does not pass.
+
+| Evidence | The verifier did this | Label |
+| --- | --- | --- |
+| `used` | Used the real result, or read a document against its sources | `live-ui-verified` |
+| `tested` | Ran an automated test that exercises it | `unit-test-verified` |
+| `built` | Built or type-checked it, and nothing ran it | `type-check-only` |
+
+The owner approves the strength of each run criterion on the goal page. You cannot lower it. Set `evidence` on a task when its check needs more, or when a build is all it can show. Without it, a test must run the work, unless the owner approved `built` for every run criterion.
+
+The verifier's brief says which label it needs. When the verdict is weaker, `complete` records the check as blocked and `next` offers it again. The work is not at fault, so do not send it back. Give the check what it lacked, such as a browser, an account or data. When nothing can produce that evidence, tell the owner. `quality.py check` refuses a pass on the same terms, which also covers a group's check that is cited for a run criterion.
+
 ## Five questions
 
 The first "no" decides.

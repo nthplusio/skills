@@ -198,6 +198,14 @@
             "impact": {"type": "string", "minLength": 1}
           }
         },
+        "keptCitations": {
+          "type": "object",
+          "description": "why a line that cites a superseded decision stands, by <line>:<decision>, and a digest of what it said then",
+          "additionalProperties": {
+            "type": "object", "required": ["reason", "of"], "additionalProperties": false,
+            "properties": {"reason": {"type": "string", "minLength": 1}, "of": {"type": "string"}}
+          }
+        },
         "planDigest": {
           "type": [
             "string",
@@ -233,6 +241,28 @@
         "delegateWait": {
           "type": ["string", "null"],
           "description": "monitoring.wait from discovery, including any restrictions on waiting for delegates"
+        },
+        "reader": {
+          "type": "boolean",
+          "description": "Whether the lead's conversation can be read, by the recorder or an adapter, decided by init and made true once the lead can be read. false lets delivery and design rulings rest on the lead's word while no adapter file is named. Absent in a run that predates the record, which takes neither."
+        },
+        "above": {
+          "type": "string",
+          "description": "the workspace of the run above a second-level run, named with --parent-run or carried by a later run of its goal. What this run may do on that run's authority is read there each time and never recorded here."
+        },
+        "aboveTasks": {
+          "type": "array", "items": {"type": "string"},
+          "description": "the tasks the run above showed as dispatched to this run's lead when it was tied. That run's authority counts only while one still is."
+        },
+        "kickoffAuthority": {
+          "type": "object",
+          "description": "what the owner's kickoff answers let the lead do without a separate grant, recorded by init. plan.json's authority counts only within it, or within a later answer linked to the goal. Empty in a second-level run, and ignored there. Absent in a run that predates it, which needs a grant for each.",
+          "additionalProperties": false,
+          "properties": {
+            "pushBranches": {"type": "boolean"},
+            "openPullRequest": {"type": "boolean"},
+            "mergeStack": {"type": "boolean"}
+          }
         },
         "inspecting": {
           "type": [
@@ -645,6 +675,11 @@
             }
           ]
         },
+        "landed": {
+          "type": "array", "description": "what integrate recorded for the task with --commit, in any attempt: the starting commit then on record, the branch head and the commit",
+          "items": {"type": "object", "required": ["start", "tip", "commit"], "additionalProperties": false,
+                    "properties": {"start": {"type": ["string", "null"]}, "tip": {"type": "string"}, "commit": {"type": "string"}}}
+        },
         "history": {
           "type": "array",
           "items": {
@@ -855,6 +890,21 @@
           }
         },
         "newInput": {"type": "boolean"},
+        "proposedDecisions": {
+          "type": "array",
+          "description": "the decisions this attempt's handoff proposed on its Decisions: line; the ledger holds none of them until the lead records it",
+          "items": {
+            "type": "object",
+            "required": ["id", "question", "holds", "why"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "question": {"type": "string"},
+              "holds": {"type": "string"},
+              "why": {"type": "string"}
+            }
+          }
+        },
         "modelProfile": {"enum": ["primary", "backup"]},
         "reservation": {"type": "object"},
         "claim": {"type": "object"},
@@ -900,7 +950,7 @@
             "string",
             "null"
           ],
-          "description": "where the lead said the agent works, such as a worktree path or its own orb"
+          "description": "where the lead said the agent works, such as a worktree path or its own sandbox"
         },
         "route": {
           "enum": [

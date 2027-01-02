@@ -71,7 +71,7 @@ Write `plan.json` in `.orchestrate/<rootSlug>/` at the authorized workspace root
 
 Then run `python3 -B <this skill>/scripts/run.py init <workspace> --writer <your own handle> --harness <name> --root <repository> --models <the harness's model list>`. Use the writer ID the adapter receives for you so its hooks find your run. `init` checks the plan, creates `state.json`, copies the harness's agent kinds into the run and records what the working tree held. After any later edit to `plan.json`, run `sync` with the same writer; until then most commands refuse.
 
-After `init`, resume, then observe every worker page. Verify [original authority](references/intake.md) even in the lead conversation. Before dependent work, use `run.py record <workspace> --writer <you> --seen <token> --kind directive|correction --principal <owner> --source-ref <message> --text <words>`. Classify each instruction in every goal member with `resolve-directive`. For a changed result, link the ruling, amend the criterion and verify it independently with `quality.py check --directive <id>`.
+After `init`, resume, then observe every worker page. Verify [original authority](references/intake.md) even in the lead conversation. Before dependent work, use `run.py record <workspace> --writer <you> --seen <token> --kind directive|correction --principal <owner> --source-ref <message> --text <words>`. Classify each instruction in every goal member with `resolve-directive`. For a changed result, link the ruling, amend the criterion and verify it independently with `quality.py check --directive <id>`. Turn each correction into [a check that catches the mistake next time](references/intake.md#turn-a-correction-into-a-check).
 
 In Git, keep the [working plan and decisions](references/plan.md) with the work. Run `run.py plan-record <workspace> --writer <you> --seen <token>` after initialization, replans, rulings and integrations. Review `next.repositoryPlan.files` before committing. Keep working locally if private recovery or a push is blocked. Hold only actions requiring the missing permission or checkpoint.
 
@@ -144,7 +144,7 @@ If an owner stop rule applies, follow [quality checks](references/quality.md) to
 
 ## 8. Report
 
-Every recorder write refreshes [the run view](references/status.md). After a ruling, record its follow-ups in the ledger and sync any new tasks or holds. Refresh `status` after ledger-only changes. When an answer leaves an external gate in place, put the remaining condition in the task's `hold` before launching anything. A note cannot block a launch.
+Every recorder write refreshes [the run view](references/status.md). `stop-check` requires each ruling's follow-up; sync any new tasks or holds. Refresh `status` after ledger-only changes. When an answer leaves an external gate in place, put the remaining condition in the task's `hold` before launching anything. A note cannot block a launch.
 
 `run.py report <workspace>` writes `<workspace>/report.md` from the run's files: mid-run, where every task stands; once settled, the base of your final report. Run it when the owner asks for progress and when the run settles. `next` lists what happened since the last report under `sinceReport`; whether the owner hears about it before they ask is your call. The report takes the decisions from the ledger and ends with what the recorder cannot know, such as what is pushed. Add that yourself. The report is the one home of the run's progress: keep no running account of it on the decisions page or in a decision's card.
 

@@ -146,7 +146,7 @@ Publish the overview where the owner reads the record and update the same page o
 
 When a decision is easier to judge as a picture, such as two layouts, a data
 flow, or before and after, draw that picture too, publish it in the host's
-supported visual format, and link it from the ask's `--now` or `--example`.
+supported visual format, and link it from the ask's `now` or `example`.
 
 **Done when** the overview reflects the record's current revision, every tile opens the matching details, and opening an owner decision provides enough context to rule without following an external link. Inspect the rendered page and exercise a tile, a specific decision and a lane card before publishing renderer changes. The bundled renderer is read-only and uses the record's feedback route. A connected host may offer feedback controls only after the feedback workflow's capability checks pass; receiving an approval is not the same as recording a ruling.
 
@@ -156,7 +156,7 @@ Every question goes through the source ladder before the owner sees it. Follow
 [`references/answering-questions.md`](references/answering-questions.md):
 
 - The editor decides reversible, in-scope questions itself, and records each
-  one as "decided by me".
+  on a `decided` form.
 - A research thread checks every other question and returns a recommendation
   with citations.
 - When the sources settle a question, record the answer as open to the owner's
@@ -166,18 +166,17 @@ Every question goes through the source ladder before the owner sees it. Follow
 Record every result in the ledger with
 `python3 -B <this skill>/scripts/decisions.py`, never in the record;
 [`references/document.md`](references/document.md#decisions) maps each case to
-its command. Add an ask with `add` and its field flags: `--question`,
-`--recommendation`, `--why` (what made it a question and who raised it),
-`--now` (where things stand today), one `--option` for each real alternative,
-and `--tradeoff`. The fields hold only what the owner needs in order to
-choose, and the script refuses a field over its word cap. Sources checked,
-evidence and anything you need to act on the ruling go in the notes file that
-`decisions.py notes <id>` creates and prints. Pass each thing the ask holds up
-as `--block`:
-`<rootSlug>/<task>` for a task of an orchestrated run, so its recorder holds
-the task, and plain names for everything else. The blocks set the ask's place
-in the queue, and `--after <id>` puts it behind an open ask whose answer may
-change it.
+its command. To add an ask, fill the form `decisions.py new --template
+choice` prints (`approval` for a yes or hold, `action` for what only the owner
+can do) and save it with `decisions.py submit <form>`. Fill `question`, `why`,
+`now`, an `options` entry for each real alternative, and `recommended` on one.
+A field holds only what the owner needs to choose, within its word cap.
+Sources checked, evidence and next steps go in the notes file
+`decisions.py notes <id>` prints. Put
+each thing the ask holds up in `blocks`: `<rootSlug>/<task>` for a task of an
+orchestrated run, so its recorder holds the task, and plain names otherwise.
+The blocks set the ask's place in the queue, and `after` puts it behind an open
+ask whose answer may change it.
 
 Show the owner the text `decisions.py card <id>` prints, and never write a
 card yourself. In each reply to the owner, run `decisions.py summary` and give its line
@@ -188,10 +187,10 @@ When the owner responds, use the feedback workflow to distinguish a question, an
 ## Records written before the ledger
 
 `record.py check` names each decision an older record still holds and the
-`decisions.py` commands that move it. Run them, then delete the item. It also
-names each open ask a ledger recorded before cards had fields. Supply the
-missing fields with `decisions.py edit <id>` if unseen or `decisions.py replace <id>`
-if shown. Show the owner the resulting card under its own number.
+forms and commands that move it. Follow them, then delete the item. It also
+names each open ask a ledger recorded before cards had fields. Fill the
+form `decisions.py new --from <id>` prints, then `edit <id> <form>` if unseen or
+`replace <id> <form>` if shown. Show the owner the resulting card under its own number.
 
 ## Write for a busy owner
 

@@ -14,7 +14,7 @@ from persistence import Refusal
 
 
 INTENTS = ("explore", "design", "implement", "release")
-LEAD_ACTIONS = ("record-ruling", "approve", "merge", "push", "publish", "archive")
+LEAD_ACTIONS = ("record-ruling", "approve", "merge", "push", "open-pr", "publish", "archive")
 
 
 def check(plan, settings):

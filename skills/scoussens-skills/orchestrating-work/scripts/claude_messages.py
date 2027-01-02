@@ -14,15 +14,15 @@ def transcript(session):
     home = Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     found = list(home.glob(f"projects/*/{session}.jsonl")) if re.fullmatch(r"[0-9a-fA-F-]{36}", session) else []
     if len(found) != 1:
-        raise Refusal("cannot find one Claude Code session file for this lead; check that session saving is on "
-                      "and that --writer is this session's CLAUDE_CODE_SESSION_ID")
+        raise Refusal("cannot find one session file for this lead; check that session saving is on and that --writer "
+                      "is this session's own ID, as your adapter reference says")
     try:
         *lines, unfinished = found[0].read_bytes().split(b"\n")
         rows = [json.loads(line) for line in lines if line.strip()]
     except (OSError, ValueError):
-        raise Refusal("cannot read the whole Claude Code session file; retry claude-sources") from None
+        raise Refusal("cannot read the whole session file; retry the source lookup your adapter reference names") from None
     if not all(isinstance(row, dict) for row in rows):
-        raise Refusal("cannot read the whole Claude Code session file; retry claude-sources")
+        raise Refusal("cannot read the whole session file; retry the source lookup your adapter reference names")
     return [row for row in rows if isinstance(row.get("uuid"), str) and row.get("isSidechain") is not True]
 
 

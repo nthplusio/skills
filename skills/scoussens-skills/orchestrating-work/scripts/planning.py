@@ -307,7 +307,10 @@ def review(run, entries, areas, labels, proposals, directives, digest):
     scoped = {e["id"] for e in entries}
     for entry in prerequisites(run, entries):
         key = entry["id"]
-        inputs[key] = digest({k: v for k, v in entry.items() if k not in ("shown", "consequences")})
+        fields = {k: v for k, v in entry.items() if k not in ("shown", "consequences", "reading")}
+        if vetoed := entry.get("reading", {}).get("vetoed"):  # showing a reading changes nothing to review
+            fields["vetoed"] = len(vetoed)
+        inputs[key] = digest(fields)
         for parent in entry["after"]:
             edges[parent].add(key)
         if entry.get("supersededBy"):
@@ -407,12 +410,13 @@ def review(run, entries, areas, labels, proposals, directives, digest):
         path = run.workspace / row["handoffPath"]
         inputs[key] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
         edges[key].add(PROGRESS + name)
-    for name, path in proposals.items():
-        inputs["proposal:" + name] = digest([path, inputs["result:" + name]])
+    for name, proposed in proposals.items():  # a support task's whole handoff, or one decision a handoff proposes
+        inputs["proposal:" + name] = digest([proposed, inputs["result:" + name]] if isinstance(proposed, str) else proposed)
     for key, finding in quality.get("findings", {}).items():
         inputs["finding:" + key] = digest(finding["report"])
         edges["finding:" + key].update(finding["report"]["criteria"])
-    snapshot = {"goal": goal, "inputs": inputs, "proposals": proposals, "links": links,
+    handoffs = {name: path for name, path in proposals.items() if isinstance(path, str)}
+    snapshot = {"goal": goal, "inputs": inputs, "proposals": handoffs, "links": links,
                 "edges": {k: sorted(v) for k, v in edges.items()}}
     for source, targets in prior.get("edges", {}).items():
         edges[source].update(targets)
@@ -480,9 +484,11 @@ def dispositions(queue, changes, reconsider, first):
     if first or not given:
         missing = sorted(wanted.keys() - result.keys())
     else:
-        later = {key for item in queue["changes"] if item["id"] in waiting for key in item["affected"]}
-        missing = sorted({key for item in given for key in item["affected"]}.intersection(queue["reconsider"])
-                         - later - result.keys())
+        def reaches(items):
+            return {key for item in items for key in (*item["affected"], *item.get("candidates", []))}
+
+        later = reaches(item for item in queue["changes"] if item["id"] in waiting)
+        missing = sorted(reaches(given).intersection(queue["reconsider"]) - later - result.keys())
     if missing:
         raise Refusal("supply --change ID DIGEST ACTION REASON for each changed input and --reconsider ID ACTION REASON "
                       "for each affected descendant: " + ", ".join(missing))

@@ -64,6 +64,8 @@ from merge_queue import queue_state, last_queue_event
 from review_requests import effective_reviews
 from freshness import Benign, live_from_view
 from ledger import check_authority, check_clearance, record_write, target_state, writes
+import pending_write
+from round_snapshot import before_effect
 from stacks import stack_of, below
 from review_config import resolve
 
@@ -156,7 +158,9 @@ def own_conditions(repo, number, head):
         failed.append("reviews unreadable, so the bot review and changes requests are unknown")
     else:
         reviews = [review for page in pages for review in page]
-        bots = sorted({r["user"]["login"] for r in reviews if is_bot(r.get("user"))})
+        bots = sorted({r["user"]["login"] for r in reviews if is_bot(r.get("user"))
+                       and r.get("commit_id") == head and r.get("submitted_at")
+                       and r.get("state") in ("APPROVED", "COMMENTED", "CHANGES_REQUESTED")})
         if bots:
             observed["bot_review"] = ", ".join(bots)
         else:
@@ -261,6 +265,7 @@ def main():
         ready = {}
         for number in sorted(pending):
             state = state_of(number, args.repo)
+            pending_write.landing_seen(args.repo, number, state)
             status = state.get("state")
             merge_state = state.get("mergeStateStatus")
             queue = state.get("queue_state", "unknown")
@@ -353,6 +358,18 @@ def main():
             elif (writing and poll < MAX_POLLS and queue == "not_queued" and number not in submitted
                     and (merge_state == "CLEAN" or (number in owned and merge_state == "BLOCKED")
                          or (args.enable_auto_merge and merge_state in ("BLOCKED", "UNSTABLE", "HAS_HOOKS", "BEHIND")))):
+                try:
+                    check_authority(json.loads(args.authority.read_text()), args.repo, number,
+                                    landing_action(args, number, heads[number], own), heads[number])
+                    clearance(args, number, state)
+                    pending_write.begin(pending_write.path(args.repo, number, heads[number], "land"),
+                                        landing_action(args, number, heads[number], own))
+                    before_effect(args.repo)
+                except (ValueError, OSError) as error:
+                    outcomes[number] = f"HELD: {error}"
+                    pending.discard(number)
+                    print(f"#{number} {outcomes[number]}")
+                    continue
                 ok, out = enqueue(number, heads[number], args.repo, args.enable_auto_merge)
                 submitted.add(number)
                 if ok:
@@ -362,6 +379,7 @@ def main():
                              owned.get(number) or ({"flake": flake} if args.requeue_flake else None))
                 # Read after even an uncertain write. Never retry on its response alone.
                 observed = state_of(number, args.repo)
+                pending_write.landing_seen(args.repo, number, observed)
                 print(f"#{number} post-write: head={observed.get('headRefOid', 'unknown')} / "
                       f"review={observed.get('reviewDecision', 'unknown')} / "
                       f"queue={observed.get('queue_state', 'unknown')} / state={observed.get('state', 'unknown')}")
@@ -411,12 +429,31 @@ def main():
                    for n in covered):
                 print(f"#{number} stack state changed before write; holding this poll")
                 continue
+            reserved = []
+            try:
+                authority = json.loads(args.authority.read_text())
+                for n in covered:
+                    check_authority(authority, args.repo, n, landing_action(args, n, heads[n], n in owned), heads[n])
+                    clearance(args, n, fresh[n])
+                    target = pending_write.path(args.repo, n, heads[n], "land")
+                    pending_write.begin(target, "stack-merge")
+                    reserved.append(target)
+                before_effect(args.repo)
+            except (ValueError, OSError) as error:
+                for target in reserved:
+                    target.unlink(missing_ok=True)
+                for n in covered:
+                    outcomes[n] = f"HELD: {error}"
+                    pending.discard(n)
+                print(f"#{number} stack held: {error}")
+                continue
             ok, out = stack_merge(number, args.stack_method)
             submitted.update(covered)
             for n in covered:
                 if ok:
                     remember(args.repo, n, "stack-merge", heads[n], accepted.get(n))
                 observed = state_of(n, args.repo)
+                pending_write.landing_seen(args.repo, n, observed)
                 print(f"#{n} post-write: head={observed.get('headRefOid', 'unknown')} / "
                       f"review={observed.get('reviewDecision', 'unknown')} / "
                       f"queue={observed.get('queue_state', 'unknown')} / state={observed.get('state', 'unknown')}")

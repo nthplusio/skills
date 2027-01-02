@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from test_acceptance import GoalRuns
-from test_run import SCRIPT
+from test_run import SCRIPT, imported
 
 
 EARLY = "2026-01-01T12:00:00+02:00"
@@ -23,9 +23,9 @@ class LaunchChronology(GoalRuns):
     def link(self, source, at, ceiling):
         words = "Release the ceiling" if ceiling is None else f"Allow {ceiling} starts"
         decision = subprocess.check_output([
-            sys.executable, "-B", SCRIPT.with_name("decisions.py"), "import", "--ledger",
-            self.root / ".nthplusio-skills/decisions.json", "--kind", "ask", "--question", "How many starts?",
-            "--where", source, "--at", at, "--ruling", words], env=self.env, text=True).strip()
+            sys.executable, "-B", SCRIPT.with_name("decisions.py"),
+            *imported("How many starts?", words, where=source, at=at),
+            "--ledger", self.root / ".nthplusio-skills/decisions.json"], env=self.env, text=True).strip()
         self.link_answer(decision, "budget", ceiling=ceiling)
         return decision
 

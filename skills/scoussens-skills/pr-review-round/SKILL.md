@@ -10,12 +10,16 @@ description: >-
   asked for a review round, queue triage, or to clear the review queue. Not for
   a single-PR review, a merged-work recap, or explaining a change.
 metadata:
-  needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake
+  needs: artifacts, helpers.invoke, monitoring.wait, monitoring.wake, evidence.transfer, evidence.retain_before_close, compaction.restore
 ---
 
 # PR review round
 
 Read [references/pr-family.md](references/pr-family.md) before collecting evidence.
+
+At intake and after workspace loss, follow [round recovery](references/round-recovery.md). Before replacing any helper, reconcile [its assignment and delivery](references/round-helpers.md). A late report alone never authorizes another dispatch.
+
+Select [risk proof](references/risk-proof.md) from the review profile and changed behavior. Hold only the affected PR for missing proof. For `independent`, record the `implementer` and a policy-eligible, distinct `independent_review.reviewer` with `head`, `base`, receipt `source`, `verdict: pass` and `findings: []` in that review. Verify the receipt and all earlier findings before clearing it. A helper qualifies only where policy permits. Report outside merges with findings open at merge and later findings separately.
 Before drafting the artifact, read [report writing](references/report-writing.md) for repository preferences and the optional clarity-then-voice passes.
 This skill coordinates the queue. Compose single-change review checks where
 available, reuse matching evidence, and keep scoring and teaching in their owners.
@@ -37,6 +41,8 @@ sometimes mis-severed, and blind to the bugs that matter most. Every claim you
 pass on, you own.
 
 ## Authority
+
+**A merge hold takes priority over every grant below.** Follow [merge holds](references/merge-holds.md) before other writes. Keep reviewing and posting authorized feedback. Check the entire held inventory on every wake, even for unrelated notifications. Review completion never releases a hold. Keep hold monitoring separate from round subscriptions. Only verified server rules can prevent other actors from merging.
 
 Invocation selects the workflow, not permission to write. The **work level**
 sets which writes the round may make, and **decision policies** settle the
@@ -223,7 +229,7 @@ python3 $S/round_report.py <base> --scope $RUN/scope.json > $RUN/round.json    #
 python3 $S/ledger.py end $RID --scope $RUN/scope.json --report $RUN/round.json # 6. closes the round, or prints each blocker (including unchecked references)
 ```
 
-`assessments.json` is `{"repository": "<owner/repo>", "assessments": [...]}`, with the assessment schema in [`references/report.md`](references/report.md). Run command 3 again after reviewing a JOINED PR or changing an assessment. When command 6 prints a blocker you cannot clear in this round, report the round as unfinished and name that blocker.
+`assessments.json` is `{"repository": "<owner/repo>", "assessments": [...]}`, with the assessment schema in [`references/report.md`](references/report.md). Run command 3 again after changing an assessment. When command 6 prints a blocker you cannot clear in this round, report the round as unfinished and name that blocker.
 
 ### 1. Resolve configuration and detect the setup
 
@@ -314,8 +320,7 @@ For every PR, in this order:
    target repository root and give its output, unedited, to each helper or serial pass; add PR-specific notes
    after it. It names every guidance file, tracker policy and enabled reference from the resolved profile and asks
    for one `references` entry each, so briefs cannot drift between rounds. Never write a brief by hand.
-   It exits 3 when this head was already assessed under the same policy; carry that assessment instead,
-   or pass `--again "<why>"` when new discussion or requirements need a fresh look.
+   An unhandled request needs a fresh brief even during a conflict. Exit 3 identifies a reuse candidate. Revalidate in this round or pass `--again "<why>"` for a fresh review.
 9. **Decide, then apply the authority gate.** Verdict table, guarded write
    commands, and API race limits are in
    [`references/writing-reviews.md`](references/writing-reviews.md). In
@@ -337,13 +342,15 @@ absence of a posted review is expected, not a reason to post one.
 
 ### 5. Land what is ready
 
-**Ask owner decisions once, then unblock.** Run the bundled `decisions.py` from the target checkout. For each WAITING ON YOU key from `ledger.py waiting`, reuse or add one `decision-needed` ask with `--block review:<key>`. Name the PRs, criterion and evidence. Prefix each `--option` with its action and a colon followed by a space, e.g. `accept: unblock both PRs`, `reject: keep both blocked`, `waive: allow this evidence gap` or `rescope to #90: move verification to the follow-up`. Check publication before showing the cards together and recording `shown`. Name who owes other decisions instead of asking the user. Record outside advice with `refer <ID> --party <who> --where <message>`; the ask stays open.
+**Ask owner decisions once, then unblock.** Run the bundled `decisions.py` from the target checkout. For each WAITING ON YOU key from `ledger.py waiting`, reuse its `decision-needed` ask, or `submit` a `new --template choice` form (`approval` for two options) with `review:<key>` in `blocks`. Name the PRs, criterion and evidence. Write each option's `text` as `<action>: <effect>`: `accept: unblock both PRs`, `reject: keep both blocked`, `waive: allow this evidence gap` or `rescope to #90: move verification to the follow-up`. Check publication, show cards together, record `shown`. Name who owes other decisions instead of asking the user. Record outside advice with `refer <ID> --party <who> --where <message>`; the ask stays open.
 
-Verify the author in the conversation. The CLI cannot prove who wrote the words. After consultation, cite the owner's separate reply by permalink, message number or `message-id:<id>`. Record the owner's exact per-ID excerpt with `decisions.py answer <ID> --source owner --where <message> --ruling "<excerpt>"`. For a batch like `D1a, D2 b`, record `D1a` for D1 and `D2 b` for D2, citing the same message. `D1a` and `D1 a` both select the first option on D1. A direct reply like `accept adr:183` also works. Never substitute a recommendation or infer an ambiguous choice.
+Verify the author in the conversation. The CLI cannot prove who wrote the words. After consultation, cite the owner's separate reply by permalink, message number or `message-id:<id>`. Record the owner's exact per-ID excerpt with `decisions.py answer <ID> --source owner --where <message> --ruling "<excerpt>"`. For a batch like `D1a, D2 b`, record `D1a` for D1 and `D2 b` for D2, citing the same message. `D1a` and `D1 a` both select the first option on D1. A direct reply like `accept adr:183` also works. On a version 8 ledger, which a new one is, such a reply picks no option by itself: add `--choice <the letter of the option whose action they named> --holds "<what now holds>"`, show the line `answer` prints and record `shown <ID> --where <that reply>` before you apply it. Never substitute a recommendation or infer an ambiguous choice.
 
 Apply the selected action with `ledger.py decide <key> --decision-id <ID> --answer <accept|waive|rescope|reject> [--scope "<follow-up>"] --assessments $RUN/assessments.json`. For `rescope to #90` pass `--scope "#90"`. One answer covers every PR the key gates. `reject` keeps them blocked. No answer settles `code` or `reviewer-incomplete`.
 
-After changes, check `decisions.py publication`. Follow its action. When publication is required, publish the current page through the artifact capability from `harness-discovery` and record the receipt with `decisions.py publish <URL> --revision <HASH>` for the revision actually published. A URL alone is not a receipt. Before waiting or reporting completion, require `decisions.py publication --check` when decisions exist. If stale, follow the action and retry `ledger.py waiting` or `ledger.py end`; do not claim closure.
+From the first consequential ask, use `decisions.py publication --document` when authorized. Recommend acceptance or a specific fix, cite the observed result and verify the owner can open the evidence. Have one presenter per revision (the orchestration owner when present). Follow `decisions.py publication` after each change. Update the same page through the discovered artifact capability and record `decisions.py publish <URL> --revision <HASH>` only after delivery. On timeout inspect the destination before retrying. On failure show the card in chat and leave publication pending. Require `decisions.py publication --check` before waiting or closing.
+
+For a proposed write put `review:write:<owner/repo>:<number>:<authority-action>:<head>` in the form's `blocks`, with `accept:` and `reject:` options. This gate adds no authority. Use `replace <ID> <changed form>` for an open question. Record a contradictory answer even if `answer` refuses it. Pause just that write, inspect any previous attempt, then use `supersede` with the clarified ruling. Track the result with `consequence <ID> --kind work --what <outcome> --task <PR>` and `implemented <CID> --evidence <request>`. Only mark `verified <CID> --evidence <readback>` when the promised result is visible. A queued PR still owes a promised merge.
 
 **Have a separate agent use it first.** Before you call a PR that changes how something behaves `ready`, at any work level, start an agent other than you that had no part in writing it. It uses the change the way its user would, at the reviewed head, and reports what it tried and what happened. Prefer a different AI model from the writer's, which `use_check.py writer <head> --base <ref>` reads from the commits. The same model is fine when no other is available or the writer's is already the strongest. No second person is needed. [Technique 14](references/verification-playbook.md#14-a-separate-agent-uses-the-change) says who qualifies and what to record in `use_check`; `ledger.py record` refuses `ready` without it, and approval and landing hold. If the change cannot run, record missing evidence with its owner instead of `ready`.
 
@@ -369,13 +376,13 @@ queue unknown** when the queue read fails. `CLEAN`, auto-merge, and a successful
 merge command are not evidence of queue membership. Conflicted, closed, held,
 or timed-out PRs never count as landed; the helper exits nonzero for them.
 
-**Land your own PRs.** The round cannot approve a PR you authored, or one whose last push was yours when the base requires another approver of the last push. For each such PR, run `approvers.py <n> --repo <owner/repo>`; it prints the code owners of the changed files who can approve, without you, and prints unknown when it cannot read an input. With `own-pr-landing` on `ask`, `land.py` holds and prints the same names: at `review` or above, request review from them with `gh pr edit <n> --add-reviewer <names>` and report them. With `auto`, run `land.py --enable-auto-merge <n>:<head>` (or `--enqueue`). For a PR without GitHub's `APPROVED` decision that is yours, it lands only when all four hold, and records each on the ledger write: the required checks (`gh pr checks --required`) are all pass or skipping at the reviewed head, at least one review on the PR is from a bot account, no reviewer's latest verdict is `CHANGES_REQUESTED`, and the round's saved assessment at that head is current with nothing unresolved. It holds naming each condition that fails. GitHub still enforces any human approval the base requires: when it refuses, record the denial and give the head-bound command a person can run, as for any permission denial. Never use `--admin` or another bypass.
+**Land your own PRs.** Never approve your own PR or your last push under a last-push rule. Run `approvers.py <n> --repo <owner/repo>` to find eligible code owners. With `own-pr-landing` on `ask`, `land.py` holds and names them. At `review` or above, request their review with `gh pr edit <n> --add-reviewer <names>` and report them. With `auto`, use `land.py --enable-auto-merge <n>:<head>` or `--enqueue`. Without GitHub's `APPROVED` decision, require all four: passing or skipped required checks, a submitted and undismissed bot review on that exact head, no standing change requests, and a current assessment with nothing unresolved. Report failed conditions and server denials with the head-bound command an eligible person can run. Never use `--admin` or another bypass.
 
 **Re-approve base-only heads.** When the base dismisses stale approvals on push, an author's base merge dismisses the round's approval. For each PR `queue.py` marks `REAPPROVE: base only`, with `reapprove-base-only` on `auto`, run `reapprove.py <n> --repo <owner/repo> --carry $RUN/assessments.json`. It checks that every commit since the approved head A is a clean merge from the base tip, compares each merge's tree with `git merge-tree --write-tree`, and carries the assessment at A to the live head H, replacing that PR's entry in `$RUN/assessments.json` and keeping every other PR's. Then run `review_write.py reapprove <n> --head <H> --assessments $RUN/assessments.json` with a body naming A, H and the tree check; auto-merge follows per `auto-merge-on-approval`. Any other change, a conflict or a refused carry gets a normal re-review. When GitHub dismissed the round's approval at an unchanged head with "The merge-base changed after approval.", `queue.py` lists the PR as waiting on the author to merge the base, because GitHub dismisses each new approval until then.
 
 **Requeue a known flake once.** When `queue.py --next` lists `requeue-flake`, read the failing merge-group run's log with `gh run view <run> --log-failed > $RUN/failed-<n>.log`, then run `land.py --requeue-flake --failure-log $RUN/failed-<n>.log <n>:<head> --repo <owner/repo> --authority $RUN/authority.json --assessments $RUN/assessments.json`. It requeues only when GitHub removed the PR for failed checks and the log names a test the profile's `flakes` reference lists, and only once per PR. Report any other failure as real. A removal for another reason, such as `manual` or `merge_conflict`, waits for you. A PR someone already put back in the queue has nothing to requeue, and a push after a removal makes the PR an ordinary new head.
 
-**Carry an assessment instead of editing it.** When `queue.py --next` lists `carry`, or a PR's head, base or discussion moved and the review still holds, run `reapprove.py <n> --repo <owner/repo> --carry $RUN/assessments.json [--read "<why>"]`. It carries the saved assessment to the live head across clean base merges, a retarget or a moved base, and records why. Pass `--read` only after reading every new comment or review it names. `--next` offers `--carry --read` only when new discussion is the whole reason to review again. It updates that PR's entry in `$RUN/assessments.json` in place and keeps every other PR's; `ledger.py record` saves it. It refuses a push that changes code and names the files; review only those. Never edit `assessments.json` by hand.
+**Revalidate before reuse.** Run `reapprove.py <n> --repo <owner/repo> --carry $RUN/assessments.json [--tickets tickets.json] [--read "<why>"]` with refreshed ticket evidence for tracked work. Use `--read` only after reading the new discussion. Record the result with `ledger.py record` in this round. If the carry fails, review the affected behavior again. A prior record alone never covers a new round.
 
 Merges reshuffle the queue. A PR you approved five minutes ago can go
 conflicting because another landed first. When that happens, run
@@ -414,9 +421,7 @@ guidance names a re-review trigger for its bot, post it with
 `file:line`, the `head` you found it at, and its `unblock`. That is what makes
 the next round open with the open findings instead of re-deriving them.
 
-**Run checklist command 4.** Drafts get marked ready mid-round and PRs open while you
-work; a round that ignores them is not finished. Review and record each PR it
-prints as JOINED, or report that PR as not reviewed in this round.
+**Run checklist command 4.** Report JOINED PRs as unreviewed for the next intake. Resolve every departure by number. An unknown state or request gap means incomplete coverage. If the gap persists, report it rather than polling indefinitely.
 
 **After the final action readback, run checklist command 5** (add `--assessments <assessments.json>` to overlay records not yet saved to the ledger) and refresh the same report artifact and chat
 summary from its output,
@@ -450,6 +455,10 @@ expandable review body and optional teach-me prompt:
 [`references/report.md`](references/report.md).
 
 ## Run modes
+
+Assign one writer per action. Follow [branch readback](references/branch-outcomes.md) for pushes and base updates. Review and landing helpers reserve the PR head before writing. A pending request survives a restart. Reread the forge with the same helper; a timeout, stale list or accepted queue request does not confirm the result. If only separate evidence resolves it, record `pending_write.py <review|land> <number> <head> --repo <owner/repo> --outcome <observed|rejected> --evidence <receipt>`. Never clear an unknown outcome to retry. Recheck all gates after a rejection.
+
+Use [event receipts](references/round-events.md) at setup, each wake, restart and cleanup. Deduplicate notices only after rechecking the entire hold and refreshing live state. Keep hold watchers and unrelated subscriptions intact.
 
 The `mode` answer sets how long the round runs. `once`, the default, is one pass. `settle` keeps working until no scoped PR has an action left for the round. `watch` keeps working until the window ends (`until` in the authority file). A mode authorizes no write. Choosing `settle` or `watch` is the user's authorization for the round to create event subscriptions or a schedule that wake it, and to remove them when it stops; `once` creates neither.
 

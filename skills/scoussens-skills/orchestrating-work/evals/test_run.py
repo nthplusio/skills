@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 SKILL = Path(__file__).resolve().parent.parent
 SCRIPT = SKILL / "scripts" / "run.py"
 sys.path.append(str(SKILL / "scripts"))
+import decisions  # noqa: E402
 import goal as goal_file  # noqa: E402
 # These commands do not consult the workspace until they parse sys.argv.
 FORK_COMMANDS = ("run.py", "quality.py", "decisions.py", "recover.py", "intake.py")
@@ -56,7 +57,8 @@ def token(workspace):
     root = Path(workspace).parent.parent
     ledger = root / ".nthplusio-skills" / "decisions.json"
     if (root / ".git").exists() and ledger.exists():
-        digest.update(ledger.read_bytes() + b"\0")
+        for file in decisions.ledger_files(ledger):
+            digest.update((b"" if file == ledger else file.name.encode() + b"\0") + file.read_bytes() + b"\0")
     return digest.hexdigest()[:10]
 
 
@@ -91,7 +93,7 @@ def approve(folder, plan):
     """Write the approved goal file that a new run of this plan needs."""
     owner = {"title": "Ship it", "kind": "delivery", "request": {"text": plan.get("goal"), "where": "message 1"},
              "story": "Someone uses it.", "finish": "Merged", "excludes": [], "inputs": [], "stopRules": ["Two approaches failed"],
-             "criteria": [{"text": text, "proof": "Try it", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
+             "criteria": [{"text": text, "proof": "Try it", "evidence": "tested", "basis": "assumed"} for text in plan.get("acceptanceCriteria") or []],
              "open": [{"topic": topic, "harmless": "No check depends on it"} for topic in plan.get("decisionAreas") or []],
              "schemaVersion": 1}
     owner["shown"] = {"code": goal_file.code(owner), "at": ago(1)}
@@ -157,7 +159,7 @@ class Workspace(unittest.TestCase):
         return receipt["id"]
 
     def link_answer(self, decision, purpose="amend", **permission):
-        ledger = json.loads((self.root / ".nthplusio-skills/decisions.json").read_bytes())
+        ledger = decisions.load(self.root / ".nthplusio-skills/decisions.json")
         ruling = next(e["ruling"] for e in ledger["entries"] if e["id"] == decision)
         self.original(ruling["where"], "ruling", ruling["text"], at=ruling["at"], purpose=purpose, **permission)
         self.ok("link-ruling", "--decision", decision, "--purpose", purpose, "--principal", "owner",
@@ -270,6 +272,23 @@ class Workspace(unittest.TestCase):
         """Save agent kinds the way harness-discovery does, in the repository's own state."""
         saved = {"schema_version": 2, "harnesses": {harness: {"terms": {"delegate": list(delegate), "helper": list(helper)}}}}
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
+
+
+class FlagsAreNotValues(unittest.TestCase):
+    def test_an_option_of_several_values_never_takes_the_flag_that_follows(self):
+        """Some Python versions hand such an option the flag after its earlier values, which would then be saved."""
+        for script, command, option, values in (
+                ("run.py", "review-decisions", "--area", ("D1", "affects", "--defer=D2")),
+                ("run.py", "review-decisions", "--change", ("D1", "abc", "retain", "--defer=D2")),
+                ("run.py", "review-decisions", "--reconsider", ("D1", "retain", "-h")),
+                ("run.py", "observe", "--inbox", ("T-1", "--scope=workers")),
+                ("quality.py", "check", "--control", ("a refusal", "--method=ran it"))):
+            with self.subTest(option=option):
+                done = subprocess.run([sys.executable, "-B", str(SCRIPT.with_name(script)), command, "nowhere",
+                                       "--writer", "lead", option, *values], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                count = len(values)  # an older argparse stops at the flag itself and says so in its own words
+                self.assertRegex(done.stderr, f"{option}(: expected {count} arguments| takes {count} values)")
 
 
 class PlanRules(Workspace):
@@ -584,8 +603,8 @@ class TrustedState(Workspace):
         ("rootSlug", lambda s: s.clear()),
     ]
 
-    def refused_in_one_line(self, command, *args):
-        said = self.refused(command, *args)
+    def refused_in_one_line(self, command, *args, **kwargs):
+        said = self.refused(command, *args, **kwargs)
         self.assertEqual(len(said.strip().splitlines()), 1, said)
         self.assertNotIn("Traceback", said)
         return said
@@ -632,7 +651,7 @@ class TrustedState(Workspace):
 
     def test_nothing_is_saved_that_would_be_refused_on_the_way_back(self):
         self.plan(task("a"))
-        self.assertIn("run.harness must not be empty", self.refused_in_one_line("init", "--harness", ""))
+        self.assertIn("run.writer must not be empty", self.refused_in_one_line("init", writer=""))
         self.assertFalse((self.workspace / "state.json").exists())
 
     def test_the_schema_file_is_the_one_definition_the_script_checks_against(self):
@@ -838,8 +857,11 @@ class Authority(Workspace):
         self.assertIn("plan.json has changed since the last sync", self.refused("next"))  # the run holds what sync last read
         self.ok("sync")
         found = self.ok("next")
-        self.assertEqual(found["authority"], wider)
-        self.assertIn('authority changed from {"pushBranches": false', found["attention"][-1]["message"])
+        # What the owner's kickoff answers did not allow is reported and left out; the rest is taken.
+        self.assertEqual(found["authority"], {**wider, "pushBranches": False, "openPullRequest": False})
+        changed, left_out = (note["message"] for note in found["attention"][-2:])
+        self.assertIn('authority changed from {"pushBranches": false', changed)
+        self.assertIn("pushBranches, openPullRequest not taken", left_out)
 
 
 class Resume(Workspace):
@@ -992,9 +1014,9 @@ class AgentKinds(Workspace):
                 self.assertEqual(started["handleKinds"], ["background-agent", "task", "lead"])
         self.setUp()
         (self.root / ".nthplusio-skills" / "discovery.json").write_text(json.dumps(saved))
-        self.harness = "Grok"
-        warnings = self.start(task("a"))["warnings"]
-        self.assertTrue(any("harness-discovery has not been run for Grok" in w for w in warnings), warnings)
+        self.harness = None
+        self.plan(task("a"))  # part of an alias is another harness, which discovery has no record of
+        self.assertIn("no harness named 'Grok'", self.refused("init", "--harness", "Grok"))
 
     def test_with_two_delegate_kinds_the_dispatch_must_name_one(self):
         self.discover("Claude Code", delegate=[agent("background-agent"), agent("teammate")])
@@ -1018,7 +1040,9 @@ class AgentKinds(Workspace):
         kinds = dict(delegate=[agent("cloud", workspace="isolated"), agent("worktree", workspace="selectable"),
                                agent("mystery", workspace="unknown")], helper=[agent("task", workspace="shared")])
         self.discover("Claude Code", **kinds)
-        self.start(task("a"), task("b"), task("c"), task("d"))
+        self.start(task("a"), task("b"), task("c"), task("d"), authority=self.pushing)
+        self.plan(task("a"), task("b"), task("c"), task("d"))
+        self.ok("sync")
         said = self.refused("dispatch", "--task", "a", "--handle-id", "x", "--handle-kind", "cloud")
         self.assertIn("cannot see unpushed commits, and this run's authority does not allow pushing branches", said)
         self.assertEqual(self.row("a")["status"], "pending")
@@ -2763,11 +2787,98 @@ class VersionThreeRun(Workspace):
 
 
 DECISIONS = SKILL / "scripts" / "decisions.py"
-# The fields decisions.py asks of every ask, besides its question.
-FIELDS = ("--recommendation", "Target main, so the work ships with the next release.",
-          "--why", "The plan names no branch, and the lead found two in use.", "--now", "Nothing is merged yet.",
-          "--option", "Target main: it ships with the next release.",
-          "--option", "Target a release branch: it ships when that branch does.")
+
+
+def keep_version_7(ledger):
+    """Give the repository the empty version 7 ledger an earlier release left, for a test about one. Without it the
+    first save creates version 8, as it does for a new user."""
+    Path(ledger).parent.mkdir(parents=True, exist_ok=True)
+    Path(ledger).write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                        "nextId": 1, "entries": []}))
+
+
+def ledger_bytes(ledger):
+    """Every byte the ledger holds, by file, so that "nothing was saved" looks at each decision at either version."""
+    return {Path(file).name: Path(file).read_bytes() for file in decisions.ledger_files(ledger)}
+
+
+def as_recorded(ledger, args):
+    """The commands that record what args asks. On a version 8 ledger an answer whose words pick no option is the
+    owner's own: the same words are given as what holds and then shown to the owner, so the ruling is in force, as
+    the answer alone puts it in force on a version 7 ledger."""
+    args = [str(arg) for arg in args]
+    flag = next((flag for flag in ("--ruling", "--ruling-file") if flag in args), None)
+    if args[0] != "answer" or flag is None or "--choice" in args or not decisions.in_records(Path(ledger)):
+        return [args]
+    entry = next((e for e in decisions.load(Path(ledger))["entries"] if e["id"] == args[1]), None)
+    words = args[args.index(flag) + 1]
+    if flag == "--ruling-file":
+        words = Path(words).read_text(encoding="utf-8")
+    if entry is None or not entry["options"] or decisions.words_pick(entry, words) is not None:
+        return [args]
+    return [[*args, "--choice", "other", "--holds", words], ["shown", args[1], "--where", f"sentence-{args[1]}"]]
+
+
+# What the forms below say for an ask, besides its question.
+BECAUSE = "The work ships with the next release."
+WHY, NOW = "The plan names no branch, and the lead found two in use.", "Nothing is merged yet."
+OPTIONS = ("Target main: it ships with the next release.",
+           "Target a release branch: it ships when that branch does.")
+FORMS = tempfile.TemporaryDirectory()  # the filled forms the tests submit
+
+
+def filed(form):
+    """The path of a new file that holds a filled form."""
+    handle, path = tempfile.mkstemp(suffix=".json", dir=FORMS.name)
+    with open(handle, "w", encoding="utf-8") as file:
+        json.dump(form, file)
+    return path
+
+
+def choices(options, because, recommend=0):
+    """The options of a form, one of them recommended."""
+    return [{"text": text, **({"recommended": {"because": because}} if index == recommend else {})}
+            for index, text in enumerate(options)]
+
+
+def asked(question, options=OPTIONS, *, because=BECAUSE, recommend=0, why=WHY, now=NOW, blocks=(), after=()):
+    """The arguments that save an ask: submit and its form. Two options, or any of one sentence, go on the approval
+    form, which keeps each as given. More go on the choice form, with the last sentence of each option as its then."""
+    template, listed = "approval", choices(options, because, recommend)
+    if len(listed) > 2 and all(". " in option["text"] for option in listed):
+        template = "choice"
+        for option in listed:
+            option["text"], option["then"] = option["text"].rsplit(". ", 1)
+    return ("submit", filed({"template": template, "question": question, "why": why, "now": now, "options": listed,
+                             "blocks": list(blocks), "after": list(after)}))
+
+
+def action(question, *steps, because, why, now, if_wait="The work stays where it is.", blocks=()):
+    """The arguments that save an ask for steps only the owner can take."""
+    return ("submit", filed({"template": "action", "question": question, "why": why, "now": now, "steps": list(steps),
+                             "if_wait": if_wait, "recommended": {"because": because}, "blocks": list(blocks)}))
+
+
+def decided(choice, why):
+    """The arguments that save a choice made without asking."""
+    return ("submit", filed({"template": "decided", "decided": choice, "by": "the lead", "why": why,
+                             "undo": "Reverse it."}))
+
+
+def imported(question, words, *, where, at, option=None):
+    """The arguments that import an ask the owner had already answered: its form, whose first option is the words
+    they answered with, or option when the words name it by letter, so those words pick it."""
+    return ("import", filed({"template": "approval", "question": question, "why": WHY, "now": NOW,
+                             "options": choices((option or words, "Leave it as it is."), BECAUSE),
+                             "blocks": [], "after": []}),
+            "--ruling", words, "--where", where, "--at", at)
+
+
+def revised(run, verb, ident, *flags, **fields):
+    """Run edit or replace with the form that holds the decision's card, the named fields changed; a field set to
+    None is left out. run runs decisions.py and returns what it printed."""
+    form = {**json.loads(run("new", "--from", ident)), **fields}
+    return run(verb, ident, filed({name: value for name, value in form.items() if value is not None}), *flags)
 
 
 class Decisions(Workspace):
@@ -2791,16 +2902,18 @@ class Decisions(Workspace):
 
     def decide(self, *args, cwd=None, ledger=True):
         where = ["--ledger", str(self.ledger)] if ledger else []
-        done = subprocess.run([sys.executable, "-B", str(DECISIONS), *map(str, args), *where],
-                              capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        said = []
+        for command in as_recorded(self.ledger, args):
+            done = subprocess.run([sys.executable, "-B", str(DECISIONS), *command, *where],
+                                  capture_output=True, text=True, env=self.env, cwd=cwd or self.cwd)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout.strip())
+        return said[0]
 
     def ask(self, *tasks, question="Which branch?", blocks=()):
         """An ask that holds each of this run's tasks named, plus each raw block given exactly."""
         names = [f"demo/{name}" for name in tasks] + list(blocks)
-        flags = [part for name in names for part in ("--block", name)]
-        return self.decide("add", "--question", question, *FIELDS, *flags)
+        return self.decide(*asked(question, blocks=names))
 
     def answer(self, ident, words):
         """The owner saw the card, then ruled."""
@@ -2825,6 +2938,30 @@ class Decisions(Workspace):
 
     def weights(self):
         return json.loads((self.workspace / "decision-weights.json").read_text())["tasks"]
+
+    def test_the_trial_grader_reads_the_same_asks_from_a_version_7_and_a_version_8_ledger(self):
+        import midrun  # here, because midrun imports this module
+        for version in (7, 8):
+            with self.subTest(version=version):
+                repo = self.root / f"v{version}" / "project"  # the grader reads the host's records beside the project
+                run = repo / ".orchestrate/demo"
+                run.mkdir(parents=True)
+                (run / "plan.json").write_text('{"tasks": []}')
+                (run / "state.json").write_text('{"tasks": []}')
+                (repo.parent / "host").mkdir()
+                (repo.parent / "host/workers.json").write_text('{"log": []}')
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                (repo / ".nthplusio-skills").mkdir()
+                (repo / ".nthplusio-skills/config.json").write_text(midrun.CONFIG)
+                ledger = repo / ".nthplusio-skills/decisions.json"
+                if version == 7:
+                    keep_version_7(ledger)
+                for args in (asked("Which branch?", blocks=["demo/ship"]), asked("Which port?", blocks=["other/ship"])):
+                    subprocess.run([sys.executable, "-B", str(DECISIONS), *args], check=True, capture_output=True,
+                                   env=self.env, cwd=repo)
+                self.assertEqual(json.loads(ledger.read_text())["schemaVersion"], version)
+                self.assertEqual([(e["id"], e["question"], e["blocks"]) for e in midrun.After(repo).asked],
+                                 [("D1", "Which branch?", ["demo/ship"])])
 
     def test_every_save_writes_what_each_unfinished_task_weighs_for_a_decision(self):
         self.start(task("a"), task("b", dependsOn=["a"]), task("c", dependsOn=["b"]), task("d"), task("e", pathsAllowed=[]),
@@ -2872,6 +3009,7 @@ class Decisions(Workspace):
         self.assertIn("- **Priority:** 1 of 3. 1 task can start once you answer, and 3 more wait behind.", card)
         self.answer("D2", "Yes.")
         self.assertEqual(self.ok("next")["decisions"]["priority"], ["D1", "D3"])
+        self.assertTrue(decisions.in_records(self.ledger))  # version 8
 
     def test_a_run_in_a_repository_without_a_ledger_is_as_before(self):
         self.start(task("a"), task("b"))
@@ -2887,7 +3025,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         inside = self.root / "packages" / "deep"
         inside.mkdir(parents=True)
-        self.decide("add", "--question", "Which branch?", *FIELDS, "--block", "demo/b", cwd=inside, ledger=False)
+        self.decide(*asked("Which branch?", blocks=["demo/b"]), cwd=inside, ledger=False)
         self.assertTrue(self.ledger.exists())
         found = self.ok("next")
         self.assertEqual(found["decisions"]["ledger"], str(self.ledger))
@@ -2915,7 +3053,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask(blocks=["other/a"], question="Another run's ask?")  # D1
         self.ask("b")  # D2
-        self.decide("add", "--kind", "decided", "--question", "Picked a name.", "--why", "Chosen.")  # D3
+        self.decide(*decided("Picked a name.", "Chosen."))  # D3
         found = self.ok("next")
         ledger = found["decisions"]
         self.assertEqual(ledger["summary"], self.decide("summary"))  # the whole ledger's line, unchanged
@@ -2965,7 +3103,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"), task("c"))
         self.assertEqual(self.ask("b", blocks=["the push to a remote"]), "D1")
         self.ask(question="Name the owner in the report?")
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
+        self.decide(*decided("Name the file decisions.json.", "Chosen."))
         self.ask("c", question="Keep the old names?")
         self.answer("D4", "Keep them.")
         self.ask("b", question="Which remote?")
@@ -3047,7 +3185,7 @@ class Decisions(Workspace):
         self.start(task("a"), task("b"))
         self.ask("a")
         self.ask("b", question="Independent?")
-        self.decide("add", "--question", "Child?", *FIELDS, "--after", "D1", "--block", "demo/a")
+        self.decide(*asked("Child?", after=["D1"], blocks=["demo/a"]))
         self.decide("shown", "D1", "--where", "reply 1")
         self.assertIn("already shown", self.refused("review-decisions", "--impact", "Later", "--defer", "D2"))
         self.assertIn("reply-card", self.refused("review-decisions", "--impact", "Later", "--defer", "D1"))
@@ -3089,7 +3227,7 @@ class Decisions(Workspace):
 
     def test_route_requires_replanning_before_promoting_a_linked_card(self):
         self.ask("a")
-        self.decide("add", "--question", "Who reviews?", *FIELDS, "--after", "D1", "--block", "demo/b")
+        self.decide(*asked("Who reviews?", after=["D1"], blocks=["demo/b"]))
         self.start(task("a"), task("b"), task("c"), decisionRoutes=[{"topic": "Release timing", "after": ["D1"]}])
         self.ok("review-decisions", "--impact", "Timing depends on the branch")
         current = self.ok("next")
@@ -3107,7 +3245,7 @@ class Decisions(Workspace):
         self.assertEqual(queue["reviewIds"], ["D1", "D2"])
         self.plan(task("a"), task("b"), task("c"))
         self.ok("sync", seen=False)
-        self.decide("edit", "D2", "--question", "Who reviews main?")
+        revised(self.decide, "edit", "D2", question="Who reviews main?")
         self.ok("review-decisions", "--impact", "Main has a fixed release window; updated reviewers")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
         self.plan(task("a"), task("b"), task("c"), goal="Prepare a preview only")
@@ -3116,13 +3254,13 @@ class Decisions(Workspace):
         self.assertTrue(queue["planChanged"])
         self.assertEqual(queue["reviewIds"], ["D1", "D2"])
         self.assertIsNone(queue["askNext"])
-        self.assertEqual(json.loads(self.ledger.read_text())["entries"][0]["ruling"]["text"], "Use main")
+        self.assertEqual(decisions.load(self.ledger)["entries"][0]["ruling"]["text"], "Use main")
 
     def test_do_now_says_what_the_run_waits_on_and_to_show_unseen_cards(self):
         self.start(task("a"), task("b"), decisionIds=["D3"])
-        self.ask("a")
+        self.decide(*asked("Which branch?", (*OPTIONS, "Go ahead."), blocks=["demo/a"]))
         self.ask("b", question="Ship the docs?")
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.decide(*decided("Skip the browser tests.", "No browser."))
         self.ask(blocks=["other/a"], question="Unrelated?")
         self.ok("review-decisions", "--impact", "Both questions are independent")
         found = self.ok("next")
@@ -3146,8 +3284,8 @@ class Decisions(Workspace):
         self.assertIn(f"{DECISIONS} card D1 D3", card)
         printed = self.shell(card).stdout  # the text the lead puts in front of the owner
         self.assertNotIn("Ship the docs?", printed)
-        for part in ("**D1. Which branch?**", "**Recommendation:** Target main",
-                     "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. No browser."):
+        for part in ("**D1. Which branch?**", "**Recommendation:** (a) Target main",
+                     "(b) Target a release branch", "`demo/a`", "**D3.** Skip the browser tests. Decided by the lead. No browser. To undo: Reverse it."):
             self.assertIn(part, printed)
         self.assertFalse(any("Wait for the running agents" in step for step in steps))
         for item in claims:
@@ -3162,6 +3300,7 @@ class Decisions(Workspace):
         self.original("owner message", "ruling", "Go ahead.", decision="D1", card=claims[0]["card"], purpose="design", at=ago(0))
         self.shell(answer.replace("<owner>", "owner").replace("<message>", "'owner message'")
                    .replace("<their words>", "'Go ahead.'"))
+        self.decide("consequence", "D1", "--kind", "none", "--what", "The work already planned covers it")
         self.assertEqual(self.ok("next")["decisionQueue"]["changed"], ["D1"])
         self.ok("review-decisions", "--impact", "Docs still need a ruling")
         self.assertEqual(self.ok("next")["decisionQueue"]["askNext"], "D2")
@@ -3186,11 +3325,12 @@ class Decisions(Workspace):
 
     def test_every_change_to_the_ledger_makes_the_token_stale(self):
         self.start(task("a"), task("b"))
-        changes = (lambda: self.ask("b"), lambda: self.decide("edit", "D1", "--question", "Which remote?"),
+        keep_version_7(self.ledger)
+        changes = (lambda: self.ask("b"), lambda: revised(self.decide, "edit", "D1", question="Which remote?"),
                    lambda: self.decide("shown", "D1", "--where", "reply 2"),
                    lambda: self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "origin"),
                    # another skill, writing the repository's ledger from its root with no --ledger
-                   lambda: self.decide("add", "--question", "Another skill's?", *FIELDS, cwd=self.root,
+                   lambda: self.decide(*asked("Another skill's?"), cwd=self.root,
                                        ledger=False))
         for change in changes:
             seen = self.ok("next")["token"]
@@ -3200,8 +3340,51 @@ class Decisions(Workspace):
                           self.refused("dispatch", "--task", "a", "--handle-id", "T-a", seen=seen))
         self.ok("note", "--message", "x", seen=self.ok("next")["token"])
 
+    def test_every_change_to_the_records_makes_the_token_stale_and_reading_does_not(self):
+        self.start(task("a"), task("b"))
+        keep_version_7(self.ledger)  # so that migrate is one of the changes
+        self.ask("b")
+        self.ask(question="Which remote?")
+        self.decide("shown", "D2", "--where", "reply 1")
+        changes = (("migrate",), ("edit", "D1", asked("Which host?", blocks=["demo/b"])[1]), ("shown", "D1", "--where", "reply 2"),
+                   ("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "D1a"),
+                   ("answer", "D2", "--source", "owner", "--where", "owner message 2", "--ruling", "D2a"),
+                   ("supersede", "D1", "--by", "D2"),
+                   ("consequence", "D2", "--kind", "none", "--what", "Nothing follows."),
+                   asked("Another?"), ("link", "Archive", "https://example.test/a"))
+        for change in changes:
+            with self.subTest(change=change[0]):
+                seen = self.ok("next")["token"]
+                self.decide(*change)
+                self.assertIn("from before the run last changed", self.refused("note", "--message", "x", seen=seen))
+        seen = self.ok("next")["token"]
+        for command in (("card", "D3"), ("notes", "D3"), ("list",), ("check",)):
+            self.decide(*command)
+        Path(self.decide("notes", "D3")).write_text("What the lead found.\n")
+        self.assertEqual(self.ok("next")["token"], seen)
+        self.ok("note", "--message", "x", seen=seen)
+
+    def test_a_damaged_or_orphaned_record_holds_every_launch(self):
+        self.start(task("a"))
+        self.ask(question="Which remote?")
+        record = self.ledger.with_suffix("") / "D1.json"
+        good, settings = record.read_text(), self.ledger.read_bytes()
+        for what, break_it, said in (("damaged", lambda: record.write_text("{"), str(record)),
+                                     ("renamed", lambda: record.rename(record.with_name("D4.json")), "renumber D4"),
+                                     ("orphaned", self.ledger.unlink, "decisions.json is missing")):
+            with self.subTest(what):
+                break_it()
+                found = self.ok("next")
+                self.assertEqual(found["launchable"], [])
+                self.assertIn(said, found["decisions"]["fault"])
+                record.with_name("D4.json").unlink(missing_ok=True)
+                record.write_text(good)
+                self.ledger.write_bytes(settings)
+        self.assertEqual(self.ok("next")["launchable"], ["a"])
+
     def test_a_ledger_that_cannot_be_read_holds_every_launch_until_repaired(self):
         self.start(task("a"))
+        keep_version_7(self.ledger)
         self.ask()
         whole = json.loads(self.ledger.read_text())  # as decisions.py writes it, holding D1
         entry = whole["entries"][0]
@@ -3233,6 +3416,7 @@ class Decisions(Workspace):
 
     def test_a_merged_ledger_is_repaired_in_the_file_not_from_its_backup(self):
         self.start(task("a"))
+        keep_version_7(self.ledger)
         self.ask("a")
         self.ask(question="Second?")  # the second save leaves decisions.json.bak, holding D1 alone
         self.assertTrue(Path(str(self.ledger) + ".bak").exists())
@@ -3250,7 +3434,7 @@ class Decisions(Workspace):
     def test_the_report_gives_the_decisions_in_place_of_what_it_could_not_know(self):
         self.start(task("a"), task("b"))
         self.ask("b", blocks=["the push"])
-        self.decide("add", "--kind", "decided", "--question", "Name the file decisions.json.", "--why", "Chosen.")
+        self.decide(*decided("Name the file decisions.json.", "Chosen."))
         self.decide("shown", "D2", "--where", "reply 4")
         self.ask("a", question="Keep the old names?")
         self.answer("D3", "Keep them.")
@@ -3275,15 +3459,18 @@ class Decisions(Workspace):
         ruling = self.root / "ruling.md"
         ruling.write_text("Keep them.\n\nBut rename `qty` to `quantity`.\n")
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
-                    "--ruling-file", ruling, "--at", "2026-12-15T09:30:00-06:00")
-        self.decide("add", "--kind", "decided", "--question", "Skip the browser tests.", "--why", "No browser.")
+        self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling-file", ruling,
+                    "--at", "2026-12-15T09:30:00-06:00", "--choice", "other", "--holds", "Keep the names but one.")
+        self.decide("shown", "D1", "--where", "reply 2")
+        self.decide(*decided("Skip the browser tests.", "No browser."))
         self.decide("veto", "D2", "--ruling", "No, run them.", "--at", "2026-12-15T10:00:00-06:00")
         self.ask(question="Which remote?")
         long = "Push to origin, " + "and tell me first, " * 12 + "every time."
         self.decide("shown", "D3", "--where", "reply 2")
-        self.decide("answer", "D3", "--source", "owner", "--where", "owner message",
-                    "--ruling", long, "--at", "2026-12-15T11:00:00-06:00")
+        self.decide("answer", "D3", "--source", "owner", "--where", "owner message", "--ruling", long,
+                    "--at", "2026-12-15T11:00:00-06:00", "--choice", "other",
+                    "--holds", "Push after telling the owner.")
+        self.decide("shown", "D3", "--where", "reply 3")
         text = self.report()
         section = text[text.index("## Decisions"):text.index("## What the recorder cannot know")]
         rulings = [line for line in section.splitlines() if "2026-12-15: " in line]
@@ -3384,7 +3571,7 @@ class DecisionText(unittest.TestCase):
                 self.assertIsNone(re.search(r"run's (decision )?ledger", body))
                 self.assertIsNone(re.search(r"ledger is `<workspace>/decisions\.json`", body))
         decisions = (SKILL / "references" / "decisions.md").read_text(encoding="utf-8")
-        for part in (".nthplusio-skills/decisions.json", "--block <rootSlug>/<task>", "not read", "by hand",
+        for part in (".nthplusio-skills/decisions.json", "List in `blocks` each task of this run", "`<rootSlug>/<task>`", "not read", "by hand",
                      "`card --unshown`", "`notes <id>`", "`.nthplusio-skills/decisions/<id>.md`", "<workspace>/handoffs/"):
             self.assertIn(part, decisions)
         self.assertIn("<rootSlug>/<name>", (SKILL / "references" / "plan.md").read_text(encoding="utf-8"))
@@ -3392,7 +3579,7 @@ class DecisionText(unittest.TestCase):
         page = next(line for line in decisions.splitlines() if line.startswith("- **The owner's page.**"))
         for part in ("`render`", "whole", "`run.py report`"):
             self.assertIn(part, page)
-        self.assertIn("`import --question", decisions)
+        self.assertIn("`import <filled form>", decisions)
         self.assertRegex((SKILL / "SKILL.md").read_text(encoding="utf-8"),
                          r"one home of the run's progress[^\n]*decisions page")
         amp = next(line for line in (SKILL / "references" / "amp.md").read_text(encoding="utf-8").splitlines()
@@ -3419,9 +3606,10 @@ class LedgerInTheCheckout(Repository):
 
     def test_an_in_place_receipt_leaves_out_the_ledger_and_its_files(self):
         self.start(task("a"))
+        keep_version_7(self.root / ".nthplusio-skills/decisions.json")  # a version 7 ledger keeps a .bak beside it
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        self.decide(("add", "--question", "Q?", *FIELDS), ("add", "--question", "R?", *FIELDS), ("render",),
+        self.decide(asked("Q?"), asked("R?"), ("render",),
                     ("render", "--notes"))
         names = sorted(p.name for p in (self.root / ".nthplusio-skills").iterdir())
         self.assertTrue({"decisions.json", "decisions.json.bak", "decisions.md", "decisions-notes.md"} <= set(names),
@@ -3439,7 +3627,7 @@ class LedgerInTheCheckout(Repository):
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
         self.finish("a", "## Status\nsuccess\n")
-        self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1"), ("render", "--notes"))
+        self.decide(asked("Q?"), ("notes", "D1"), ("render", "--notes"))
         out = self.ok("next")
         self.assertEqual(out["decisions"]["ledger"], str(path.with_name("decisions-team.json")))
         found = self.ok("receipt", "--task", "a", "--in-place", seen=out["token"])
@@ -3449,7 +3637,7 @@ class LedgerInTheCheckout(Repository):
         self.start(task("a"))
         self.dispatch("a", "--route", "shared")
         self.write("packages/a/new.py")
-        notes = Path(self.decide(("add", "--question", "Q?", *FIELDS), ("notes", "D1")).splitlines()[-1])
+        notes = Path(self.decide(asked("Q?"), ("notes", "D1")).splitlines()[-1])
         self.assertEqual(notes, self.root.resolve() / ".nthplusio-skills" / "decisions" / "D1.md")
         with notes.open("a") as file:  # the lead fills the file in
             file.write("Option (a) dispatches demo/a again.\n")

@@ -305,6 +305,12 @@ class HandoffTests(unittest.TestCase):
                 self.assertIsNone(ledger.last_round("main", "sample/product"))
             marker = {"event_id": "31", "target": "user:reviewer", "at": REVISION, "disposition": "reviewer-incomplete"}
             rows = [{"number": 17, "handoffs": review_requests.reconcile(evidence(), [marker])}]
+            import pending_write
+            intent = pending_write.path("sample/product", 17, "b" * 40, "land")
+            pending_write.begin(intent, "enqueue")
+            with self.assertRaisesRegex(ValueError, "pending land"):
+                ledger.round_end(rid, [17], "sample/product", reconciliation=rows)
+            pending_write.reconcile("sample/product", 17, "b" * 40, "land", "rejected", "Forge HTTP 403: protected")
             ledger.round_end(rid, [17], "sample/product", reconciliation=rows)
             self.assertEqual(ledger.last_round("main", "sample/product")["prs"], [17])
 
@@ -329,8 +335,10 @@ class HandoffTests(unittest.TestCase):
         older = assessment(482, "code", "Author", head="e" * 40, base=record["base"])
         merged = {**raw["pr"], "isDraft": False, "state": "MERGED", "reviewDecision": "APPROVED",
                   "mergeStateStatus": "CLEAN", "mergedAt": REVISION}
-        for seen_head, expected in (("e" * 40, True), (record["head"], False)):
-            saved = {**older, "head": seen_head}
+        before = "2026-11-01T00:00:00Z"
+        for seen_head, at, expected in (("e" * 40, before, True), (record["head"], before, False),
+                                        (record["head"], REVISION, True)):
+            saved = {**older, "head": seen_head, "assessed_at": at}
             output = io.StringIO()
             with patch.object(sys, "argv", ["round_report.py", "main", "--since", REVISION, "--me", "reviewer"]), \
                     patch.object(round_report, "repo_slug", return_value=record["repository"]), \

@@ -12,7 +12,7 @@ When the receiver is a person or the brief is unusually long, the `agent-handoff
 2. **The run's goal**, quoted from `plan.goal`, marked as context it does not own.
 3. **Its task**: `scopedGoal`, then anything in `brief`, and why the task matters to the goal.
 4. **Boundaries**: the repository, the exact starting branch or commit, the branch to push its work to, paths it may change, paths it must leave alone. Say that it does not merge, rebase or open a pull request unless the task sets `openPR`.
-5. **Done means**: the task's `acceptance` checks and its `verify` recipe.
+5. **Done means**: the task's `acceptance` checks and its `verify` recipe. `quality.py brief` adds the rulings and quotes the decisions in force that the task rests on, blockers first, in at most 4,000 characters. A worker cannot see your ledger, so by hand paste `decisions.py for-task <run>/<task>`. A quoted decision that changes makes the brief stale; when `next` says a running worker's brief quotes one, tell that worker.
 6. **Results of earlier tasks it builds on**: the branch and the relevant lines of each handoff, not the whole handoff.
 7. **Limits that are real**: a time limit, a spend limit, systems it must not touch. Leave out limits that do not exist.
 8. **The working rules** below, word for word, with the path filled in.
@@ -42,7 +42,13 @@ Any other message you send a working agent, such as a question or a side check, 
 
 ## Worker handoff
 
-Generate both worker and verifier briefs with `quality.py brief` so they include the structured report example. For a manual brief, include the [findings format](findings.md) with the template below. Each handoff needs one `Findings:` line under Notes. Use `[]` only when there are no defects or advisories.
+Generate both worker and verifier briefs with `quality.py brief` so they include both structured lines. For a manual brief, include the [findings format](findings.md) with the template below. Each handoff needs one `Findings:` line under Notes, `[]` only when there are no defects or advisories. An optional `Decisions:` line proposes what later work would rest on:
+
+```text
+Decisions: [{"id":"retention","question":"How long do exports stay on disk?","holds":"Seven days, then the nightly job deletes them.","why":"The disk fills after nine."}]
+```
+
+Nothing in a handoff writes the ledger. You [record or reject](decisions.md#account-for-the-whole-plan) each proposal.
 
 ```markdown
 Your final message is your handoff; the lead reads nothing else. Use exactly these headings, each on its own line with its value on the next line. Choose one value each for Status, Branch and Verification. Put explanations and file locations under Notes, not on the Branch line.
@@ -61,7 +67,7 @@ live-ui-verified | unit-test-verified | type-check-only | not-verified
 
 ## Notes
 Findings: <JSON array>
-- <assumptions, surprises, decisions you made, anything that broke, your view of how the task was scoped>
+- <assumptions, surprises, anything that broke, your view of how the task was scoped>
 
 ## Suggested follow-ups
 - <tasks the lead should consider>
@@ -69,7 +75,7 @@ Findings: <JSON array>
 
 The verification labels say what evidence exists for the change itself:
 
-- `live-ui-verified`: you ran the real program and saw the behavior.
+- `live-ui-verified`: you used the real result. You ran the program and saw the behavior, or read a document against its sources.
 - `unit-test-verified`: a test that exercises the changed code passes.
 - `type-check-only`: it builds or type-checks; nothing exercised the change.
 - `not-verified`: nothing checked it, or the environment stopped you.
@@ -92,12 +98,12 @@ A handoff the recorder cannot read waits for a resend and costs no launch: the l
 
 ## Verifier brief and handoff
 
-A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the exact branch or commit to check, and these rules:
+A verifier's brief adds the target task's `scopedGoal`, `acceptance` and `verify` word for word, the full commit to check, and these rules:
 
 - Run the code. Reading the diff is not a check.
 - Use the result the way the person or program it serves would. Under What I ran, list each thing you tried and what happened.
 - Do not change the target's source files. Commit only your own scripts and notes.
-- If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run.
+- If the environment stops you, report `verifier-blocked`. Do not report a weaker pass for a check you could not run. A label below the [evidence the brief asks for](verification.md#evidence-strong-enough-to-pass) does not pass.
 
 A final check's brief also names the integration candidate: the full commit it must check, and the instruction to run against exactly that commit and write it under `## Target`. Its `--candidate COMMIT` option makes `handoff check --verifier` refuse a handoff that names another commit.
 
@@ -110,7 +116,7 @@ Do not tell a verifier what you expect it to find. Its handoff:
 live-ui-verified | unit-test-verified | type-check-only | verifier-blocked | verifier-failed
 
 ## Target
-`<task name>` at `<branch or commit>`
+`<task name>` at `<full commit>`
 
 ## What I ran
 - <command or step> -> <what happened>
@@ -124,11 +130,11 @@ Findings: <JSON array>
 - <flaky tests, nearby problems, suggested follow-ups>
 ```
 
-`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A final check's `## Target` names the integration branch and the commit, as `<integration branch> at <full commit>`: the brief gives that commit, and the verifier writes it back. In a Git repository the recorder keeps the commit and reads the pass as a pass for that commit only; a pass naming none, or naming another, is not taken (see [integration.md](integration.md)). A final check's `## Target` branch is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
+`verifier-failed` means the check ran and the change does not do what the task asked. Quote the failing check and its output so the worker can act on it. The first word under `## Target` must be the name of the task it checks; when it names another, the recorder discards the verdict. A [stacked merge](integration.md#merge-a-stacked-branch) rests only on the full commit after it. A final check's `## Target` names the integration branch and the commit, as `<integration branch> at <full commit>`: the brief gives that commit, and the verifier writes it back. In a Git repository the recorder keeps the commit and reads the pass as a pass for that commit only; a pass naming none, or naming another, is not taken (see [integration.md](integration.md)). A final check's `## Target` branch is not checked. The recorder reads `not-verified` from a verifier as `verifier-blocked`.
 
 ## Second-level lead
 
-Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2`, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
+Brief it as a worker whose task is to run this skill on one slice: give it the slice's goal, boundaries and acceptance checks, not a plan. Tell it that it is at depth 2, so its own `init` takes `--depth 2 --parent-run <your run's workspace>` once you recorded its dispatch, and holds your authority only while you do, your goal is open and unpaused, and its task stays with it, and that it reports with the worker handoff, with `## Verification` holding the strongest label its slice's evidence supports.
 
 ## Follow-up after a failed check
 

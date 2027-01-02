@@ -79,8 +79,20 @@ class Elements(HTMLParser):
 
 
 class LandingTests(unittest.TestCase):
+    def test_independent_clearance_is_pinned_and_distinct(self):
+        item = assessment(17, head=HEAD, base=BASE)
+        proof = dict(reviewer="helper", head=HEAD, base=BASE, verdict="pass", findings=[], source="receipt/1")
+        item.update(required_proof=["independent"], implementer="owner", independent_review=proof)
+        ledger.require_resolved(item)
+        with self.assertRaisesRegex(ValueError, "use_check"):
+            ledger.require_resolved(dict(item, use_check=None))
+        for change in (dict(reviewer="OWNER"), dict(head="c" * 40), dict(base=None), dict(verdict="pending"),
+                       dict(findings=["unsafe rename"]), dict(source="")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "independent"):
+                ledger.require_resolved(dict(item, independent_review={**proof, **change}))
+
     def run_land(self, states, args=None, failure=False, item=None, permission=None, reads=None, prior=(),
-                 rules=(), pusher=None, checks=(), reviews=(), codeowners=None):
+                 rules=(), pusher=None, checks=(), reviews=(), codeowners=None, storage=None):
         """The last five answer an own-PR landing's reads: the base's rulesets, the branch's last pusher,
         `gh pr checks --required`, the PR's reviews, and the base's CODEOWNERS (None: no file). The
         authenticated user is `reviewer`."""
@@ -153,7 +165,7 @@ class LandingTests(unittest.TestCase):
                         "--assessments", str(assessment_file)]
             with patch.object(sys, "argv", ["land.py", *argv]), \
                 patch.object(subprocess, "run", side_effect=forge), \
-                patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                patch.dict(os.environ, XDG_STATE_HOME=storage or tmp), \
                 patch.object(land.time, "sleep"), patch.object(land, "MAX_POLLS", 2), \
                 patch.object(freshness.time, "sleep"), contextlib.redirect_stdout(output):
                 for write in prior:
@@ -163,6 +175,20 @@ class LandingTests(unittest.TestCase):
         for command in writes:
             self.assertEqual(command[:8], ["gh", "pr", "merge", "17", "--repo", "owner/repo", "--match-head-commit", HEAD])
         return len(writes), output.getvalue(), code
+
+    def test_restart_after_enqueue_timeout_waits_for_observed_state(self):
+        with tempfile.TemporaryDirectory() as storage:
+            self.assertEqual(self.run_land([state()], storage=storage)[0], 1)
+            self.assertEqual(self.run_land([state()], storage=storage)[0], 0)
+            self.assertEqual(self.run_land([state(queue_state="queued")], storage=storage)[0], 0)
+            self.assertEqual(len(self.recorded), 1)
+
+    def test_hold_after_initial_clearance_prevents_enqueue(self):
+        permission = authority()
+        with patch("merge_hold.active", side_effect=[False, True]):
+            writes, output, code = self.run_land([state()], permission=permission)
+        self.assertEqual((writes, code), (0, 1), output)
+        self.assertIn("merge hold", output)
 
     def test_revoked_approval_stops_enqueue(self):
         writes, output, code = self.run_land([state(), state(reviewDecision="CHANGES_REQUESTED")])
@@ -186,6 +212,7 @@ class LandingTests(unittest.TestCase):
     def test_a_flaky_removal_from_the_merge_queue_is_requeued_once(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
+            (root / ".git").mkdir()
             (root / ".nthplusio-skills").mkdir()
             (root / ".nthplusio-skills/config.json").write_text(json.dumps(
                 {"schema_version": 1, "sections": {"review": {"references": {"flakes": {"files": ["flakes.md"]}}}}}))
@@ -407,7 +434,7 @@ class LandingTests(unittest.TestCase):
         auto = {"enabledAt": REVISION}
         mine = state(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", author={"login": "reviewer"})
         green = [{"name": "ci", "bucket": "pass"}, {"name": "docs", "bucket": "skipping"}]
-        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION}]
+        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION, "commit_id": HEAD}]
         allowed = authority(grants=(), policies={"own-pr-landing": "auto"})
         for mode in ("--enable-auto-merge", "--enqueue"):
             with self.subTest(mode=mode):
@@ -436,6 +463,9 @@ class LandingTests(unittest.TestCase):
             ("pending check", {"checks": [{"name": "ci", "bucket": "pending"}]}, "required checks not green: ci pending"),
             ("no required checks", {"checks": []}, "required checks unknown or none reported"),
             ("no bot review", {"reviews": [{**bot_review[0], "user": PERSON}]}, "no review bot has reviewed this PR"),
+            ("stale bot", {"reviews": [dict(bot_review[0], commit_id="c" * 40)]}, "no review bot"),
+            ("dismissed bot", {"reviews": [dict(bot_review[0], state="DISMISSED")]}, "no review bot"),
+            ("unknown commit", {"reviews": [dict(bot_review[0], commit_id=None)]}, "no review bot"),
             ("changes requested", {"reviews": [*bot_review, person]}, "changes requested by alex"),
             ("unresolved assessment", {"item": assessment(kind="evidence", owner="Operator")}, "unresolved decisions"),
         ]:
@@ -454,7 +484,7 @@ class LandingTests(unittest.TestCase):
     def test_own_pr_landing_asks_naming_approvers_and_reports_a_refusal_without_bypassing(self):
         mine = state(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", author={"login": "reviewer"})
         green = [{"name": "ci", "bucket": "pass"}]
-        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION}]
+        bot_review = [{"id": 5, "user": BOT, "state": "COMMENTED", "submitted_at": REVISION, "commit_id": HEAD}]
         writes, output, code = self.run_land([mine] * 3, ["--enable-auto-merge", f"17:{HEAD}"],
                                              permission=authority(grants=()), checks=green, reviews=bot_review,
                                              codeowners="* @carol @reviewer\n")
@@ -526,7 +556,7 @@ class QueueReportTests(unittest.TestCase):
 class ReviewWriteTests(unittest.TestCase):
     def run_write(self, action, *, flags=(), snapshots=None, failure=False, author="author", item=None, permission=None,
                   target=TARGET, after=None, rules=None, pusher=None, reads=None, prior=(), reviews=None,
-                  lost_reply=False, dismissed=PERSON, inline=()):
+                  lost_reply=False, dismissed=PERSON, inline=(), storage=None, delayed=False):
         """`reviews` is the PR's review list on GitHub; pass the same list to two runs to model a retry.
         `lost_reply` posts the review but returns an error, like a timeout after GitHub accepted it.
         `dismissed` is the author GitHub reports for review 9, the one a dismissal targets, and `inline`
@@ -545,7 +575,7 @@ class ReviewWriteTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
             if command[2].startswith("repos/owner/repo/pulls/17/reviews?"):
                 # --paginate --slurp: one array per page.
-                return subprocess.CompletedProcess(command, 0, json.dumps([reviews[:1], reviews[1:]]), "")
+                return subprocess.CompletedProcess(command, 0, json.dumps([[]] if delayed else [reviews[:1], reviews[1:]]), "")
             if freshness_read(reads or {}, command):
                 return freshness_read(reads or {}, command)
             if command[2].startswith("repos/owner/repo/pulls/17/comments?"):
@@ -553,7 +583,7 @@ class ReviewWriteTests(unittest.TestCase):
             if command[2] == "repos/owner/repo/pulls/17/reviews/9":
                 if dismissed is None:
                     return subprocess.CompletedProcess(command, 1, "", "HTTP 502")
-                payload = {"id": 9, "user": dismissed, "state": "CHANGES_REQUESTED", "commit_id": "c" * 40}
+                payload = {"id": 9, "user": dismissed, "state": "DISMISSED" if writes and not failure else "CHANGES_REQUESTED", "commit_id": "c" * 40}
                 return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
             method = command[command.index("--method") + 1]
             if method != "GET":
@@ -566,7 +596,8 @@ class ReviewWriteTests(unittest.TestCase):
                                               "COMMENT": "COMMENTED"}[payload["event"]],
                                     "body": payload["body"], "html_url": f"https://example.test/review/{number}"})
                 return subprocess.CompletedProcess(command, int(failure or lost_reply),
-                                                   '{"id": 42, "html_url": "https://example.test/posted/42"}',
+                                                   json.dumps(reviews[-1] if command[2].endswith("/reviews") and reviews else
+                                                              {"id": 9, "html_url": "https://example.test/posted/9"}),
                                                    "timed out" if lost_reply else "denied" if failure else "")
             payload = {"login": "reviewer"} if command[2] == "user" else next(snapshots)
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
@@ -584,7 +615,7 @@ class ReviewWriteTests(unittest.TestCase):
                                            "--review-id", "9", "--authority", str(authority_file),
                                            "--assessments", str(assessment_file), *flags]), \
                     patch.object(subprocess, "run", side_effect=forge), patch.object(freshness.time, "sleep"), \
-                    patch.dict(os.environ, XDG_STATE_HOME=directory), \
+                    patch.dict(os.environ, XDG_STATE_HOME=storage or directory), \
                     patch.object(review_write, "state_of", return_value=after or state()), \
                     patch.object(review_write, "review_rules", return_value=rules), \
                     patch.object(review_write, "last_pusher", return_value=pusher), contextlib.redirect_stdout(output):
@@ -593,6 +624,17 @@ class ReviewWriteTests(unittest.TestCase):
                 code = review_write.main()
                 self.recorded = ledger.writes("owner/repo")
         return writes, output.getvalue(), code
+
+    def test_restart_during_review_visibility_lag_does_not_repost(self):
+        with tempfile.TemporaryDirectory() as storage:
+            args = dict(storage=storage, flags=["--write"], reviews=[])
+            first, _, code = self.run_write("comment", delayed=True, **args)
+            self.assertEqual((len(first), code), (1, 1))
+            self.assertEqual(self.recorded, [])
+            self.assertEqual(self.run_write("comment", delayed=True, **args)[0], [])
+            self.assertEqual(self.run_write("comment", **args)[0], [])
+            self.assertEqual(len(args["reviews"]), 1)
+            self.assertEqual([w["url"] for w in self.recorded], [args["reviews"][0]["html_url"]])
 
     def test_assessment_mode_and_changed_heads_never_mutate(self):
         for action in ["approve", "request-changes", "comment", "dismiss"]:
@@ -606,6 +648,14 @@ class ReviewWriteTests(unittest.TestCase):
                 self.assertEqual(writes, [])
                 self.assertIn("head changed", output)
                 self.assertEqual(code, 1)
+
+    def test_hold_after_initial_clearance_prevents_release(self):
+        permission = authority()
+        for action in ("dismiss", "approve"):
+            with self.subTest(action=action), patch("merge_hold.active", side_effect=[False, True]):
+                writes, output, code = self.run_write(action, flags=["--write"], permission=permission)
+                self.assertEqual((writes, code), ([], 1), output)
+                self.assertIn("merge hold", output)
 
     def test_authorized_writes_carry_reviewed_head_and_evidence(self):
         for action in ["approve", "request-changes", "comment", "dismiss"]:
@@ -729,7 +779,8 @@ class ReviewWriteTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.run_write(action, flags=["--write"])
                 self.assertEqual([{k: w[k] for k in ("number", "action", "head", "url")} for w in self.recorded],
-                                 [{"number": 17, "action": action, "head": HEAD, "url": "https://example.test/posted/42"}])
+                                 [{"number": 17, "action": action, "head": HEAD, "url": "https://example.test/" +
+                                   ("posted/9" if action == "dismiss" else "review/100")}])
                 self.assertRegex(self.recorded[0]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         # Held, unauthorized and refused actions posted nothing, so they record nothing.
         self.run_write("approve")
@@ -1189,6 +1240,12 @@ class WorkLevelTests(unittest.TestCase):
                 os.chdir(previous)
             pushed = sh("git", "rev-parse", "fix", cwd=remote)
             return code, output.getvalue(), calls, written, pushed == local, reviewed
+
+    def test_rename_before_push_requires_history_for_that_pair(self):
+        with patch.object(branch_write, "git", return_value="R100\0db/1.sql\0db/2.sql\0"), \
+                patch.object(branch_write, "assessments", return_value={17: assessment()}):
+            with self.assertRaisesRegex(ValueError, "history"):
+                branch_write.check_renames("owner/repo", 17, HEAD, BASE)
 
     def test_minor_fix_is_pushed_with_a_lease_on_the_reviewed_head(self):
         code, output, _, written, pushed, _ = self.run_branch("push-fix")

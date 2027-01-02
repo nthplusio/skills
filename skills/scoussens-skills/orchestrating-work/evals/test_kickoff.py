@@ -127,7 +127,7 @@ class Kickoff(Workspace):
         self.git()
         done = self.kickoff("apply", "--reply", "S2c")
         self.assertEqual((done["plan"]["setup"]["models"], done["recommended"]), ("strong", ["S1", "S3", "S4"]))
-        for reply in ("S4c but only for docs", "yes", "S1a S1b", "S4d", "S9a", "D1a", "S1=2", "S3=0", ""):
+        for reply in ("S4c but only for docs", "yes", "S1a S1b", "S4e", "S9a", "D1a", "S1=2", "S3=0", ""):
             self.kickoff("apply", "--reply", reply, code=1)
         self.kickoff("apply", code=1)
 
@@ -138,6 +138,10 @@ class Kickoff(Workspace):
         self.assertNotIn("**S4.", self.kickoff("questions", "--given", "S4c")["message"])
         done = self.kickoff("apply", "--given", "S4c", "--reply", "S1b")
         self.assertTrue(done["plan"]["authority"]["openPullRequest"])
+        self.assertNotIn("mergeStack", done["plan"]["authority"])
+        stacked = self.kickoff("apply", "--given", "S4d", "--reply", "S1b")["plan"]
+        self.assertEqual(stacked["authority"], {"pushBranches": True, "openPullRequest": True, "mergeStack": True, "offLimits": []})
+        self.assertTrue(self.begin(stacked)["authority"]["mergeStack"])
         self.assertIsNone(self.kickoff("questions", "--given", "S1a S2a S3a S4a")["message"])
 
     def test_only_a_new_goal_led_directly_is_reminded(self):

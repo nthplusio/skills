@@ -25,24 +25,49 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 EXAMPLE_PATH = SKILL / "assets" / "example-record.md"
 EXAMPLE = EXAMPLE_PATH.read_text(encoding="utf-8")
 BEFORE = FIXTURES / "record-before-ledger.md"
+LAYOUTS = ("new", "version 7", "migrated")  # every ledger a project can have; the two others take version 8's forms
 SCRIPT = SKILL / "scripts" / "record.py"
 DECISIONS = SKILL / "scripts" / "decisions.py"
 FORK_COMMANDS = ("decisions.py", "record.py")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL / "scripts"))
-from record import overview, parse, problems  # noqa: E402
+from record import decisions_module, overview, parse, problems  # noqa: E402
 
-# The fields decisions.py asks of every ask, for a test that reads none of them.
-ASK = ["--recommendation", "Yes, as planned.", "--why", "A lane asked before starting its next piece.",
-       "--now", "Nothing has changed yet.", "--option", "Yes, as planned.", "--option", "No, wait a week."]
-# The ask the tests read most closely, as an editor passes it to decisions.py add.
-ID_LINK = ["--question", "Which ID does a document's object link hold?",
-           "--recommendation", "Keep the document linked to the shared Object and store the source record in a separate column.",
-           "--why", "Lane 2 found the local column points at the Object, but the current system writes the source record's ID.",
-           "--now", "2 of 32 documents are linked, and both hold source-record IDs.",
-           "--option", "Keep the column pointing at the Object, and add a separate reference to the source record.",
-           "--option", "Change the column to hold the source-record ID, and update its key and every reader.",
-           "--tradeoff", "One more column to fill on write."]
+DECISIONS_MODULE = decisions_module()
+
+
+
+def two_options(question, first, second, because, why, now, **more):
+    """The approval form of an ask: two options, each kept exactly as given, the first recommended."""
+    flag = {"because": because, **({"gives_up": more.pop("gives_up")} if "gives_up" in more else {})}
+    return {"template": "approval", "question": question, "why": why, "now": now,
+            "options": [{"text": first, "recommended": flag}, {"text": second}], **more}
+
+
+def ask(question):
+    """An ask for a test that reads none of its fields but the question."""
+    return two_options(question, "Yes, as planned.", "No, wait a week.", "The plan holds.",
+                       "A lane asked before starting its next piece.", "Nothing has changed yet.")
+
+
+def decided(choice, by, why, undo="Reverse it in the next change."):
+    return {"template": "decided", "decided": choice, "by": by, "why": why, "undo": undo}
+
+
+# The ask the tests read most closely, as an editor writes it on a form.
+ID_LINK = two_options(
+    "Which ID does a document's object link hold?",
+    "Keep the column pointing at the Object, and add a separate reference to the source record.",
+    "Change the column to hold the source-record ID, and update its key and every reader.",
+    "The document stays linked to the shared Object.",
+    "Lane 2 found the local column points at the Object, but the current system writes the source record's ID.",
+    "2 of 32 documents are linked, and both hold source-record IDs.", gives_up="One more column to fill on write.")
+
+
+def form_file(folder, form):
+    path = folder / "form.json"
+    path.write_text(json.dumps(form), encoding="utf-8")
+    return path
 
 
 def run(script, *args, cwd, check=True):
@@ -53,47 +78,102 @@ def run(script, *args, cwd, check=True):
     return done
 
 
+def version_7(ledger):
+    """An empty ledger a project already keeps at version 7, which only migrate would move."""
+    ledger = Path(ledger)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text(json.dumps({"schemaVersion": 7, "published": None, "notesPublished": None, "links": [],
+                                  "nextId": 1, "entries": []}), encoding="utf-8")
+
+
 class Scratch(unittest.TestCase):
-    """A scratch directory outside the repository, and an editor's ledger in it."""
+    """A scratch directory outside the repository, and an editor's ledger in it: a new project's, which is version 8,
+    unless LAYOUT says the project keeps a version 7 one."""
+
+    LAYOUT = "new"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.ledger = self.tmp / "decisions.json"
+        self.begin(self.ledger)
+
+    def begin(self, ledger):
+        """Put at ledger what this class's project starts with."""
+        if self.LAYOUT == "version 7":
+            version_7(ledger)
+
+    def use(self, layout):
+        """Point at a ledger of its own: a new project's, a version 7 one, or one migrated to version 8."""
+        self.ledger = self.tmp / layout.replace(" ", "-") / "decisions.json"
+        if layout != "new":
+            version_7(self.ledger)
+        if layout == "migrated":
+            self.decide("migrate")
+
+    def answer(self, ident, words, *args):
+        """Record the owner's words on a shown ask. Beside words that are not just a pick, a version 8 ledger takes
+        what the reference says: the reading, then the showing of its line."""
+        reads = DECISIONS_MODULE.in_records(self.ledger)
+        flags = ["--choice", "other", "--holds", "What the owner said holds."] if reads else []
+        self.decide("answer", ident, "--source", "owner", "--ruling", words, *args, *flags)
+        if reads:
+            self.decide("shown", ident, "--where", "reply 2")
+
+    def rewrite(self, ident, change):
+        """Change what the ledger holds for one decision by hand, in its record or in the one file."""
+        if DECISIONS_MODULE.in_records(self.ledger):
+            file = self.ledger.with_suffix("") / f"{ident}.json"
+            record = json.loads(file.read_text(encoding="utf-8"))
+            change(record, record["ask"])
+            file.write_text(json.dumps(record), encoding="utf-8")
+            return
+        ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        entry = next(e for e in ledger["entries"] if e["id"] == ident)
+        change(entry, entry)
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
 
     def decide(self, *args, ledger=None):
         """Run decisions.py as an editor does and return what it printed."""
         return run(DECISIONS, *args, "--ledger", ledger or self.ledger, cwd=self.tmp).stdout.strip()
 
+    def submit(self, form, *args, ledger=None):
+        """Save a filled form as a new decision and return its id."""
+        return self.decide("submit", form_file(self.tmp, form), *args, ledger=ledger)
+
+    def revise(self, ident, change):
+        """Put a changed form of a card the owner has not seen in its place."""
+        form = json.loads(self.decide("new", "--from", ident))
+        change(form)
+        self.decide("edit", ident, form_file(self.tmp, form))
+
     def standard_ledger(self):
         """An open ask that blocks something, one that blocks nothing, a standing choice, an answered ask, a
         vetoed choice and a withdrawn ask. The blocking ask is added second, so order comes from blocks."""
-        self.decide("add", "--question", "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
-                    "--recommendation", "Keep 4 cards and the current snapping; treat a change as its own later piece.",
-                    "--why", "The design reference uses 6 and the meetings give 4, 6 and 7 at different times.",
-                    "--now", "Bars are authored at 4 cards and snap to 0, 1 or 4 and up.",
-                    "--option", "Keep 4 cards and the current snapping.", "--option", "Change to 6 cards.",
-                    "--tradeoff", "The reference and the app keep differing until the owner rules.")
-        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
-        self.decide("add", "--kind", "decided", "--question", "One active Book per Spine",
-                    "--why", "Decided by the editor: a Spine shows one Book at a time for now. Reversible: the "
-                    "definition format allows more later.", "--at", "2026-11-03T09:00:00-06:00")
-        reset = self.decide("add", "--question", "Do saved layouts survive a local reset?",
-                            "--recommendation", "No; promote the ones that matter into the baseline.",
-                            "--why", "Lane 1 asked while writing the reset script.",
-                            "--now", "A local reset rebuilds the database from the stored baseline.",
-                            "--option", "No: a reset clears them.", "--option", "Yes: the reset script restores them.",
-                            "--tradeoff", "Existing saved collections need a one-time export first.",
-                            "--block", "lane 1 reset script")
+        self.submit(two_options(
+            "Should bars change from 4 cards to 6 that snap only to 0, 1 or 6?",
+            "Keep 4 cards and the current snapping.", "Change to 6 cards.", "Treat a change as its own later piece.",
+            "The design reference uses 6 and the meetings give 4, 6 and 7 at different times.",
+            "Bars are authored at 4 cards and snap to 0, 1 or 4 and up.",
+            gives_up="The reference and the app keep differing until the owner rules."))
+        self.submit({**ID_LINK, "blocks": ["lane 2 write-back"]})
+        self.submit(decided("One active Book per Spine", "the editor", "a Spine shows one Book at a time for now.",
+                            "Allow more in the definition format."), "--at", "2026-11-03T09:00:00-06:00")
+        reset = self.submit(two_options(
+            "Do saved layouts survive a local reset?", "No: a reset clears them.",
+            "Yes: the reset script restores them.", "Promote the ones that matter into the baseline.",
+            "Lane 1 asked while writing the reset script.",
+            "A local reset rebuilds the database from the stored baseline.",
+            gives_up="Existing saved collections need a one-time export first.", blocks=["lane 1 reset script"]))
         self.decide("shown", reset, "--where", "https://example.org/threads/T-orchestrator/3")
-        self.decide("answer", reset, "--source", "owner", "--ruling", "Approved as recommended. Layouts that matter go into the baseline.",
+        self.answer(reset, "Approved as recommended. Layouts that matter go into the baseline.",
                     "--at", "2026-11-05T10:00:00-06:00", "--where", "https://example.org/threads/T-orchestrator")
-        row = self.decide("add", "--kind", "decided", "--question", "One source row to many entries",
-                          "--why", "Research: yes, a source row may map to several entries (meeting 10-30, 06:34).")
+        row = self.submit(decided("One source row to many entries", "research",
+                                  "yes, a source row may map to several entries (meeting 10-30, 06:34)."))
         self.decide("veto", row, "--ruling", "No: a source row maps to exactly one entry.",
                     "--at", "2026-11-06T09:00:00-06:00")
-        post = self.decide("add", "--question", "Should the editor post a follow-up to the architect?", *ASK)
+        post = self.submit(ask("Should the editor post a follow-up to the architect?"))
         self.decide("withdraw", post, "--reason", "Already answered by the owner's drum ruling. No further posts.",
                     "--at", "2026-11-02T09:00:00-06:00")
 
@@ -192,7 +272,7 @@ class DecisionForms(unittest.TestCase):
             with self.subTest(form=form):
                 found = self.under_lane_work(form)
                 self.assertTrue(found, form)
-                self.assertTrue(all("decisions.py add" in p for p in found), found)
+                self.assertTrue(all("decisions.py new --template" in p for p in found), found)
 
     def test_a_ruling_under_an_owner_heading_fails_on_both_lines(self):
         found = self.under_lane_work("### Owner rulings\n\n- ship Friday approved")
@@ -327,14 +407,14 @@ class OneHome(Scratch):
 
     def test_page_shows_what_the_editor_wrote_to_the_ledger(self):
         self.assertIn("Nothing waits on the owner.", self.page())
-        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        self.submit({**ID_LINK, "blocks": ["lane 2 write-back"]})
         page = self.page()
         self.assertIn("Which ID does a document&#x27;s object link hold?", panel(page, "overview"))
         self.assertIn("2 of 32 documents are linked", panel(page, "needs"))
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
 
     def test_status_and_overview_report_publication_until_receipted(self):
-        self.decide("add", *ID_LINK)
+        self.submit(ID_LINK)
         url = "https://example.org/decisions"
         self.decide("publish", url)
         stale = json.loads(self.decide("publication"))
@@ -365,7 +445,8 @@ class OneHome(Scratch):
         folder.mkdir()
         settings = {"ledger": "decisions-team.json", "publication": "document"}
         (folder / "config.json").write_text(json.dumps({"schema_version": 1, "sections": {"decisions": settings}}))
-        run(DECISIONS, "add", *ID_LINK, cwd=repo)
+        self.begin(folder / "decisions-team.json")
+        run(DECISIONS, "submit", form_file(self.tmp, ID_LINK), cwd=repo)
         status = repo / "status.json"
         status.write_text(json.dumps({"schema_version": 3, "tasks": []}))
         view = json.loads(run(SCRIPT, "run", status, cwd=self.tmp).stdout)
@@ -376,7 +457,8 @@ class OneHome(Scratch):
         repo = self.tmp / "repo"
         (repo / ".git").mkdir(parents=True)
         (repo / "docs").mkdir()
-        run(DECISIONS, "add", "--question", "Ship on Friday?", *ASK, cwd=repo / "docs")
+        self.begin(repo / ".nthplusio-skills" / "decisions.json")
+        run(DECISIONS, "submit", form_file(self.tmp, ask("Ship on Friday?")), cwd=repo / "docs")
         self.assertTrue((repo / ".nthplusio-skills" / "decisions.json").exists())
         pages = []
         for cwd, extra in ((repo / "docs", []), (repo, []),
@@ -394,13 +476,12 @@ class OneHome(Scratch):
         self.assertIn("--ledger", done.stdout + done.stderr)
 
     def test_a_ledger_decisions_py_refuses_fails_the_check(self):
-        self.decide("add", "--question", "Ship on Friday?", *ASK)
-        data = json.loads(self.ledger.read_text(encoding="utf-8"))
-        data["entries"][0]["status"] = "maybe"
-        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+        self.submit(ask("Ship on Friday?"))
+        self.rewrite("D1", lambda entry, _: entry.update(status="maybe"))
         done = self.check()
         self.assertEqual(done.returncode, 1)
-        self.assertIn("entries[0].status", done.stdout)
+        self.assertIn("status", done.stdout)
+        self.assertIn("D1.json" if self.LAYOUT == "new" else "entries[0]", done.stdout)
         failed = run(SCRIPT, "overview", EXAMPLE_PATH, self.tmp / "o.html", "--ledger", self.ledger, cwd=self.tmp,
                      check=False)
         self.assertEqual(failed.returncode, 1)
@@ -410,18 +491,19 @@ class OneHome(Scratch):
         repo = self.tmp / "repo"
         (repo / ".git").mkdir(parents=True)
         own = repo / ".nthplusio-skills" / "decisions.json"
+        self.begin(own)
         for command in (["check", EXAMPLE_PATH], ["parse", EXAMPLE_PATH], ["overview", EXAMPLE_PATH, self.tmp / "o.html"]):
             with self.subTest(command=command[0]):
                 done = run(SCRIPT, *command, "--ledger", repo / "docs" / "decisions.json", cwd=self.tmp, check=False)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(str(own.resolve()), done.stdout + done.stderr)
         self.assertFalse((self.tmp / "o.html").exists())
-        self.decide("add", "--question", "Bars?", *ASK, ledger=own)
+        self.submit(ask("Bars?"), ledger=own)
         self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp, check=False).returncode, 1)
         (own.parent / "config.json").write_text(json.dumps(
             {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
         self.assertEqual(run(SCRIPT, "check", EXAMPLE_PATH, "--ledger", own, cwd=self.tmp).returncode, 0)
-        self.decide("add", "--question", "Bars?", *ASK)
+        self.submit(ask("Bars?"))
         self.assertEqual(self.check().returncode, 0)  # a project in no repository keeps its ledger anywhere
 
     def test_record_py_reads_through_its_own_copy(self):
@@ -429,8 +511,8 @@ class OneHome(Scratch):
         shutil.copytree(SKILL, skill, ignore=shutil.ignore_patterns("__pycache__", "evals"))
         copy = skill / "scripts" / "decisions.py"
         copy.write_text(copy.read_text(encoding="utf-8").replace(
-            "    path = Path(path)\n    try:\n        text = path.read_text",
-            "    raise Refusal('read by the sibling copy')\n    path = Path(path)\n    try:\n        text = path.read_text",
+            "    path = Path(path)\n    ledger = stored(path, settings)",
+            "    raise Refusal('read by the sibling copy')\n    path = Path(path)\n    ledger = stored(path, settings)",
             1), encoding="utf-8")
         done = run(skill / "scripts" / "record.py", "check", EXAMPLE_PATH, "--ledger", self.ledger, cwd=self.tmp,
                    check=False)
@@ -455,84 +537,284 @@ class NoSecondCopy(Scratch):
     """The record holds no decision an editor could change apart from the ledger."""
 
     def test_record_written_before_the_ledger_names_each_decision_and_its_move(self):
-        done = self.check(BEFORE)
-        self.assertEqual(done.returncode, 1)
-        lines = done.stdout.splitlines()
+        for layout in LAYOUTS:
+            with self.subTest(layout=layout):
+                self.use(layout)
+                done = self.check(BEFORE)
+                self.assertEqual(done.returncode, 1)
+                self.moves_named(done.stdout.splitlines(), one_file=layout == "version 7")
 
+    def moves_named(self, lines, one_file):
+        """one_file: whether the ledger is version 7, which has no To confirm line to show the owner."""
         def about(title):
             found = [l for l in lines if title in l]
             self.assertEqual(len(found), 1, (title, lines))
             return found[0]
 
-        self.assertRegex(about("Which ID does a document"), r"decisions\.py add .*--block")
-        self.assertIn("decisions.py add --question \"Should bars change", about("Should bars change"))
-        # a closed decision goes in as one row, with none of a card's fields
-        self.assertRegex(about("Do saved layouts survive"), r"run decisions\.py import --question \"Do saved layouts survive a local reset\?\" --ruling \"<[^<>]+>\" --at 2026-11-05T12:00:00\+00:00 --where ")
-        self.assertRegex(about("Sign out"), r"run decisions\.py import --question \"Sign out\" --ruling ")
-        for title in ("Do saved layouts survive", "Sign out", "Follow-up post to the architect"):
-            self.assertNotRegex(about(title), r"decisions\.py (add|shown|answer|withdraw)|--recommendation|--option")
-        self.assertRegex(about("One source row to many entries"), r"add --kind decided")
-        self.assertRegex(about("One active Book per Spine"), r"add --kind decided")
-        self.assertRegex(about("Follow-up post to the architect"), r"run decisions\.py import --question \"Follow-up post to the architect\" --withdrawn \"<[^<>]+>\" --at ")
+        self.assertRegex(about("Which ID does a document"),
+                         r"decisions\.py new --template choice > <form file>, fill .*blocks \"<.*decisions\.py submit ")
+        self.assertIn('fill question "Should bars change', about("Should bars change"))
+        self.assertRegex(about("One source row to many entries"), r"new --template decided .*decisions\.py submit <form file> --at 2026-11-05")
+        self.assertRegex(about("One active Book per Spine"), r"new --template decided .*decisions\.py submit <form file> --at 2026-11-05")
         self.assertIn("summary line", about("Waiting on the owner"))
-        self.assertRegex(about("The owner approved building ticket 96"), r"decisions\.py answer <id> --at 2026-11-04.*decisions\.py import --question .* --ruling .* --at 2026-11-04")
+        ruling = about("The owner approved building ticket 96")
+        self.assertRegex(ruling, r"decisions\.py answer <id> --at 2026-11-04")
+        for title in ("Do saved layouts survive", "Sign out"):
+            self.assertRegex(about(title), r"new --template direction > <form file>, fill words .*holds .*"
+                                           r"decisions\.py import <form file> --at 2026-11-05")
+            if one_file:
+                self.assertNotIn("decisions.py shown", about(title))
+            else:
+                self.assertRegex(about(title), r"decisions\.py import <form file> --at 2026-11-05.*decisions\.py shown ")
+        self.assertRegex(about("Follow-up post to the architect"),
+                         r"new --template choice .*decisions\.py import <form file> --withdrawn ")
+        self.assertNotIn("import --question", "".join(lines))
+        self.assertRegex(ruling, r"new --template direction.*decisions\.py import <form file> --at 2026-11-04")
+        if one_file:
+            self.assertNotIn("--choice", ruling)
+        else:
+            self.assertRegex(ruling, r"--choice <a letter, or other> --holds .*new --template direction")
 
-    def test_printed_moves_pass_fields_and_send_sources_to_the_notes_file(self):
+    def test_printed_moves_name_fields_and_send_sources_to_the_notes_file(self):
         lines = self.check(BEFORE).stdout.splitlines()
         self.assertFalse([l for l in lines if "--card" in l], lines)
-        ask = next(l for l in lines if "Which ID does a document" in l)
-        flags = re.findall(r"(--[a-z-]+) \"<([^<>]+)>\"", ask)
-        self.assertEqual([flag for flag, _ in flags],
-                         ["--recommendation", "--why", "--now", "--option", "--option", "--tradeoff", "--block"])
-        said = dict(flags)
-        for flag, field in [("--recommendation", "Recommendation"), ("--why", "Context"), ("--now", "Context"),
-                            ("--option", "Option"), ("--tradeoff", "Why"), ("--block", "Holding up")]:
-            with self.subTest(flag=flag):
-                self.assertIn(field, said[flag])
-        self.assertRegex(ask, r"then decisions\.py notes <the id it printed>; put its Sources checked in the notes file")
+        move = next(l for l in lines if "Which ID does a document" in l)
+        said = dict(re.findall(r'(\w+) "<([^<>]+)>"', move))
+        for name, field in [("why", "Context"), ("now", "Context"), ("options", "Option"),
+                            ("recommended", "Recommendation"), ("recommended", "Why"), ("blocks", "Holding up")]:
+            with self.subTest(name=name):
+                self.assertIn(field, said[name])
+        self.assertRegex(move, r"then decisions\.py notes <the id it printed>; put its Sources checked in the notes file")
         choice = next(l for l in lines if "One active Book per Spine" in l)
-        self.assertRegex(choice, r"add --kind decided --question \"One active Book per Spine\" --why \"<[^<>]+>\" --at 2026-11-05")
+        self.assertRegex(choice, r'fill decided "One active Book per Spine", by "<[^<>]+>", why "<[^<>]+>", undo ')
         self.assertNotIn("decisions.py notes", choice)  # the item names no sources
         self.assertIn("decisions.py notes", next(l for l in lines if "One source row to many entries" in l))
         open_ask = BEFORE.read_text(encoding="utf-8").replace("Which ID does a document's object link hold?",
                                                               "The ID a document's object link holds")
         self.assertNotEqual(open_ask, BEFORE.read_text(encoding="utf-8"))
-        moved = self.check(self.record_file(open_ask)).stdout  # add refuses an ask that is not a question
-        self.assertIn("add --question \"<The ID a document's object link holds, as a question", moved)
+        moved = self.check(self.record_file(open_ask)).stdout  # submit refuses an ask that is not a question
+        self.assertIn('fill question "<The ID a document\'s object link holds, as a question', moved)
+
+    def follow(self, line):
+        """Do the move one line of check prints: run each command it names and, where it says fill, fill those
+        fields of the form the command printed. Returns the id the move saved or changed."""
+        move = re.search(r", run (decisions\.py .*?)(?:; (?:put its Sources|then delete it)|, then show the owner)",
+                         line)
+        self.assertIsNotNone(move, line)
+        path, ident = self.tmp / "form.json", None
+        for step in move.group(1).split(", then "):
+            command, _, fields = step.partition(", fill ")
+            command = command.split(" (")[0]
+
+            def blank(m):
+                text = m.group(1)
+                if text == "form file":
+                    return shlex.quote(str(path))
+                if text == "the id it printed":
+                    return ident
+                if text.startswith("when"):
+                    return "2026-11-01T12:00:00+00:00"
+                return shlex.quote("filled in")
+
+            args = shlex.split(re.sub(r'"?<([^<>]+)>"?', blank, command.replace("> <form file>", "") if fields
+                                      else command))[1:]
+            printed = self.decide(*args)
+            if args[0] in ("submit", "import"):
+                ident = printed
+            if fields:
+                self.assertEqual(args[0], "new", line)
+                form = json.loads(printed)
+                ident = args[2] if args[1] == "--from" else ident
+                for name, value in re.findall(r'(\w+) "([^"]*)"', fields):
+                    if name == "options" and args[1] == "--template":
+                        form["options"] = [{"text": "Keep it as it is.", "then": "Nothing moves."},
+                                           {"text": "Change it.", "then": "Every reader moves."}]
+                    elif name == "options":
+                        if form["template"] == "choice":
+                            for option in form["options"]:
+                                option["then"] = "Filled in."
+                    elif name == "recommended":
+                        form["options"][0]["recommended"] = {"because": "It loses nothing."}
+                        form.pop("no_recommendation", None)
+                    else:
+                        self.assertIn(name, form, line)
+                        if value.startswith("<what now holds about "):
+                            title = value.removeprefix("<what now holds about ").removesuffix(", in one sentence>")
+                            value = f"What holds for {title.rstrip('?.')}."
+                        elif value.startswith("<") and "as a question" in value:
+                            value = value[1:].split(",")[0] + "?"
+                        elif value.startswith("<"):
+                            value = ["a lane"] if name == "blocks" else "Filled in."
+                        form[name] = value
+                path.write_text(json.dumps(form), encoding="utf-8")
+        return ident
+
+    def entries(self):
+        return json.loads(self.decide("list", "--json"))
+
+    def test_every_printed_move_is_a_form_command_that_saves_the_decision(self):
+        """Every command check prints for a decision is one decisions.py still takes: an open one is written on a
+        form, never passed as card flags, and doing what the line says saves it."""
+        old = self.check(BEFORE).stdout
+        written = EXAMPLE.replace("### Lane work", "### Needs the owner\n\nShip Friday?\n\n### Lane work\n\n"
+                                  "- [ ] Ask: ship Friday, held on D9")
+        said = self.check(self.record_file(written)).stdout
+        self.ledger = self.tmp / "old" / "decisions.json"
+        self.ledger.parent.mkdir()
+        before_fields = {"recommendation": "Ship Friday.", "options": ["(a) Backfill first.", "(b) Ship now."],
+                         "card": "**Ship on Friday?**\n", "blocks": [], "status": "open", "ruling": None,
+                         "withdrawn": None, "added": "2026-12-01T09:00:00+00:00", "kind": "ask"}
+        self.ledger.write_text(json.dumps({"schemaVersion": 1, "published": None, "nextId": 3, "entries": [
+            {**before_fields, "id": "D1", "question": "Ship on Friday?", "shown": None},
+            {**before_fields, "id": "D2", "question": "Ship on Monday?",
+             "shown": {"at": "2026-12-01T10:00:00+00:00", "where": "thread 3"}}]}), encoding="utf-8")
+        legacy = self.check().stdout
+        printed = "\n".join([old, said, legacy])
+        self.assertNotRegex(printed, r"decisions\.py add\b")
+        self.assertNotRegex(printed, r"--(recommend|recommendation|no-recommendation|because|option|step|why|now|example|"
+                                     r"tradeoff|if-wait)\b")
+        self.assertLessEqual(set(re.findall(r"decisions\.py ([a-z]+)", printed)),
+                             {"new", "submit", "edit", "replace", "import", "answer", "veto", "notes", "card",
+                              "shown"})
+        templates = set(re.findall(r"new --template ([a-z|]+)", said))
+        self.assertEqual(templates, {"choice|approval|action|decided"})
+        for template in templates.pop().split("|"):
+            self.assertEqual(json.loads(self.decide("new", "--template", template))["template"], template)
+
+        for line in legacy.splitlines():
+            if "recorded before cards had fields" in line:
+                self.follow(line)
+        saved = {e["id"]: e for e in self.entries()}
+        self.assertEqual({ident: (e["status"], e["legacy"]) for ident, e in saved.items()},
+                         {"D1": ("open", False), "D2": ("superseded", True), "D3": ("open", False)})
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+
+        for layout in LAYOUTS:
+            with self.subTest(layout=layout):
+                self.use(layout)
+                moves = [line for line in self.check(BEFORE).stdout.splitlines() if ", run decisions.py " in line]
+                self.assertEqual(len(moves), 8, moves)
+                for line in moves:
+                    ident = self.follow(line)
+                    self.assertIn(ident, [e["id"] for e in self.entries()])
+
+    def test_a_legacy_ask_on_a_migrated_ledger_gets_its_fields_by_the_printed_move(self):
+        self.ledger.write_text(json.dumps({"schemaVersion": 1, "published": None, "nextId": 2, "entries": [
+            {"id": "D1", "kind": "ask", "question": "Ship on Friday?", "recommendation": "Ship Friday.",
+             "options": ["(a) Backfill first.", "(b) Ship now."], "card": "**Ship on Friday?**\n", "blocks": [],
+             "status": "open", "ruling": None, "withdrawn": None, "shown": None,
+             "added": "2026-12-01T09:00:00+00:00"}]}), encoding="utf-8")
+        self.decide("link", "Archive", "https://example.test/archive")  # the first save rewrites version 1
+        self.decide("migrate")
+        line, = [l for l in self.check().stdout.splitlines() if "recorded before cards had fields" in l]
+        self.follow(line)
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+
+    def test_the_done_row_message_records_a_ruling_each_ledger_takes(self):
+        record = self.record_file(EXAMPLE.replace("| 2026-11-04 | Other |", "| 2026-11-04 | Ruling |"))
+        for layout in LAYOUTS:
+            with self.subTest(layout=layout):
+                self.use(layout)
+                asked = self.submit(ID_LINK)
+                self.decide("shown", asked, "--where", "reply 1")
+                standing = self.submit(decided("One active Book per Spine", "the editor", "one shows at a time."))
+                line, = [l for l in self.check(record).stdout.splitlines() if "rulings are in the ledger" in l]
+
+                def command(pattern, ident):
+                    text = re.search(pattern, line)[1]
+                    for name, value in {"<id>": ident, "<message>": "message-2", "<their words>": "Yes, and backfill.",
+                                        "<a letter, or other>": "a", "<what now holds>": "The link stays.",
+                                        "<that reply>": "reply 2", "<when>": "2026-11-04T12:00:00+00:00"}.items():
+                        text = text.replace(f'"{name}"', name).replace(name, shlex.quote(value))
+                    return shlex.split(text)
+
+                flags = []
+                if "also take " in line:
+                    flags = command(r"also take (--choice .*?--holds \S+(?: \S+)*?\")", asked)
+                self.decide(*command(r"decisions\.py (answer <id> .*?<their words>)", asked), *flags)
+                if flags:
+                    self.decide(*command(r"run decisions\.py (shown <id> --where <that reply>)", asked))
+                self.decide(*command(r" or (veto <id> .*?<their words>)", standing))
+                self.assertEqual([e["status"] for e in self.entries()], ["answered", "vetoed"])
+                self.assertNotIn("to confirm", self.decide("summary"))
+                self.assertEqual(layout != "version 7", bool(flags), line)
+
+    def commands(self, text, layout):
+        """The decisions.py arguments of each command line in a bash block of the text. A version 7 ledger takes
+        an answer without the reading's flags and shows no line for it, as the text says."""
+        for line in text.replace("\\\n", " ").splitlines():
+            if line.startswith("python3 -B $D "):
+                args = shlex.split(line, comments=True)[3:]
+                if layout == "version 7":
+                    for flag in ("--choice", "--holds"):
+                        if flag in args:
+                            del args[args.index(flag):args.index(flag) + 2]
+                    if args[0] == "shown" and "owner" in line:
+                        continue
+                yield args
+
+    def test_the_commands_the_references_give_record_each_ruling_on_each_ledger(self):
+        examples = (SKILL / "references" / "examples.md").read_text(encoding="utf-8")
+        feedback = (SKILL / "references" / "feedback.md").read_text(encoding="utf-8")
+        forms = [json.loads(block) for block in re.findall(r"```json\n(.*?)```", examples, re.S)]
+        owner = re.search(r"## The owner rules\n\n```bash\n(.*?)```", examples, re.S)[1]
+        second = shlex.split(re.search(r"`(answer D5 [^`]*)`", examples)[1])
+        comment = shlex.split(re.search(r"`(answer D4 [^`]*--ruling \"Approve[^`]*)`", feedback)[1]
+                              .replace("<comment link>", "comment-3"))
+        for layout in ("new", "version 7"):
+            with self.subTest(layout=layout):
+                self.use(layout)
+                for number in range(1, 4):
+                    self.submit(ask(f"Earlier question {number}?"))
+                self.assertEqual(self.submit(forms[0]), "D4")
+                self.decide("shown", "D4", "--where", "reply 1")
+                for args in self.commands(owner, layout):
+                    self.decide(*args)
+                self.assertEqual(self.submit(ask("Should a price list get its own record?")), "D5")
+                self.decide("shown", "D5", "--where", "reply 1")
+                asked = self.submit(ask("Publish the latest Book version?"))
+                self.decide("shown", asked, "--where", "reply 1")
+                for ident, args in (("D5", second), (asked, ["answer", asked, *comment[2:]])):
+                    if layout == "version 7":
+                        args = args[:args.index("--choice")]
+                    self.decide(*args)
+                    if layout != "version 7":
+                        self.decide("shown", ident, "--where", "reply 2")
+                self.assertEqual(self.submit(forms[1]), "D7")
+                self.decide("veto", "D7", "--ruling", "Allow several.")
+                self.assertEqual({e["id"]: e["status"] for e in self.entries() if e["status"] != "open"},
+                                 {"D4": "answered", "D5": "answered", asked: "answered", "D7": "vetoed"})
+                self.assertNotIn("to confirm", self.decide("summary"))
 
     def test_printed_moves_keep_each_items_date_and_order(self):
-        """Run every command check prints for the old record, as printed, filling in only the <...> blanks."""
-        fills = {"the id it printed": None, "when": "2026-11-01T12:00:00+00:00"}
+        """Do what check prints for the old record, filling in only the fields it names."""
+        for layout in LAYOUTS:
+            with self.subTest(layout=layout):
+                self.use(layout)
+                self.moves_keep_dates()
+
+    def moves_keep_dates(self):
         for line in self.check(BEFORE).stdout.splitlines():
-            found = re.search(r", run (decisions\.py .*?); (?:put its Sources|then delete it)", line)
-            if not found:
-                continue
-            for step in found.group(1).split(", then "):
-                def blank(m):
-                    text = m.group(1)
-                    if text == "the id it printed":
-                        return fills[text]
-                    if "as a question ending with a question mark" in text:
-                        return text.split(",")[0] + "?"
-                    return fills["when"] if text.startswith("when") else "filled in"
-                args = shlex.split(re.sub(r"\"?<([^<>]+)>\"?", lambda m: shlex.quote(blank(m)), step))[1:]
-                printed = self.decide(*args)
-                if args[0] in ("add", "import"):
-                    fills["the id it printed"] = printed
-        entries = json.loads(run(DECISIONS, "list", "--json", "--ledger", self.ledger, cwd=self.tmp).stdout)
-        dated = {e["question"]: (e["added"][:10], (e["ruling"] or e["withdrawn"] or {}).get("at", "")[:10])
+            if ", run decisions.py " in line:
+                self.follow(line)
+
+        def title(question):  # a ruling taken on the direction form is named by the sentence of what holds
+            return question.removeprefix("What holds for ").rstrip("?.")
+
+        entries = self.entries()
+        dated = {title(e["question"]): (e["added"][:10], (e["ruling"] or e["withdrawn"] or {}).get("at", "")[:10])
                  for e in entries}
-        closed = {e["question"]: e["status"] for e in entries if e["status"] not in ("open", "standing")}
-        self.assertEqual(closed, {"Do saved layouts survive a local reset?": "answered", "Sign out": "answered",
+        closed = {title(e["question"]): e["status"] for e in entries if e["status"] not in ("open", "standing")}
+        self.assertEqual(closed, {"Do saved layouts survive a local reset": "answered", "Sign out": "answered",
                                   "Dragging the page": "answered", "Follow-up post to the architect": "withdrawn"})
+        self.assertNotIn("to confirm", self.decide("summary"))
         self.assertEqual(dated["One source row to many entries"][0], "2026-11-05")
         self.assertEqual(dated["One active Book per Spine"][0], "2026-11-05")
-        self.assertEqual(dated["Do saved layouts survive a local reset?"], ("2026-11-05", "2026-11-05"))
+        self.assertEqual(dated["Do saved layouts survive a local reset"], ("2026-11-05", "2026-11-05"))
         self.assertEqual(dated["Sign out"], ("2026-11-05", "2026-11-05"))
         self.assertEqual(dated["Follow-up post to the architect"], ("2026-11-01", "2026-11-01"))
-        for ident in ("D1", "D2", "D6"):  # the three items that name their sources
-            self.assertTrue((self.tmp / "decisions" / f"{ident}.md").is_file(), ident)
-        self.assertEqual(len(list((self.tmp / "decisions").iterdir())), 3)
+        notes = self.ledger.with_suffix("")
+        self.assertEqual(sorted(p.name for p in notes.glob("*.md")), ["D1.md", "D2.md", "D6.md"])  # they name sources
         page = self.page()
         self.assertRegex(panel(page, "research"), r"One source row to many entries\..*?Decided 2026-11-05")
         self.assertRegex(panel(page, "stopped"), r"2026-11-01</td>.*?Withdrawn: filled in")
@@ -546,7 +828,7 @@ class NoSecondCopy(Scratch):
                 done = self.check(self.record_file(text))
                 self.assertEqual(done.returncode, 1, done.stdout)
                 self.assertIn("Ship on Friday?", done.stdout)
-                self.assertIn("decisions.py add", done.stdout)
+                self.assertIn("decisions.py new --template", done.stdout)
 
     DECISIONS_PARAGRAPH = EXAMPLE.split("### Decisions\n\n")[1].split("\n\n")[0] + "\n"
     LANE_ITEM = "- [x] **Lane 3:** ticket 60 delivered at `084daf3`, hosted CI green.\n"
@@ -612,6 +894,7 @@ class OpenAskFields(Scratch):
         (repo / ".git").mkdir(parents=True)
         self.ledger = repo / ".nthplusio-skills" / "decisions.json"
         self.ledger.parent.mkdir()
+        self.begin(self.ledger)
         (self.ledger.parent / "config.json").write_text(json.dumps(
             {"schema_version": 1, "sections": {"decisions": {"publication": "file"}}}))
 
@@ -623,14 +906,16 @@ class OpenAskFields(Scratch):
 
     def test_open_ask_is_drawn_from_its_fields_with_lettered_options(self):
         self.in_a_repository()
-        self.decide("add", *ID_LINK, "--example", "Document 14 keeps its Object link under (a) and loses it under (b).",
-                    "--block", "lane 2 write-back")
+        form = json.loads(json.dumps(ID_LINK))
+        form.update(example="Document 14 keeps its Object link today.", blocks=["lane 2 write-back"])
+        self.submit(form)
         drawn, printed = self.labels("D1")
         self.assertEqual(drawn, ["Recommendation", "Why it's asked", "Now", "Example", "Options", "Tradeoff",
                                  "Holding up"])
         self.assertEqual(drawn, printed)
         card = seen(card_on_page(self.page(), "D1"))
-        for text in ["Recommendation Keep the document linked to the shared Object",
+        for text in ["Recommendation (a) Keep the column pointing at the Object, and add a separate reference to the "
+                     "source record. The document stays linked to the shared Object.",
                      "Why it's asked Lane 2 found the local column points at the Object",
                      "Now 2 of 32 documents are linked", "Example Document 14 keeps its Object link",
                      "Options (a) Keep the column pointing at the Object, and add a separate reference to the "
@@ -641,8 +926,8 @@ class OpenAskFields(Scratch):
 
     def test_open_asks_are_drawn_in_the_ledgers_priority_order_with_its_priority_line(self):
         self.in_a_repository()
-        self.decide("add", "--question", "Should the editor post a follow-up to the architect?", *ASK)
-        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        self.submit(ask("Should the editor post a follow-up to the architect?"))
+        self.submit({**ID_LINK, "blocks": ["lane 2 write-back"]})
         order = lambda: [ident for ident in re.findall(r'<details class="decision" id="decision-(D\d+)">', self.page())]
         queue = lambda: re.findall(r'class="card-link" data-target="decision-(D\d+)"', self.page())
         self.assertEqual(order(), ["D2", "D1"])
@@ -659,7 +944,7 @@ class OpenAskFields(Scratch):
 
     def test_notes_file_is_named_and_never_printed(self):
         self.in_a_repository()
-        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
+        self.submit({**ID_LINK, "blocks": ["lane 2 write-back"]})
         self.assertNotIn("decisions/D1.md", self.page())
         notes = Path(self.decide("notes", "D1"))
         notes.write_text(notes.read_text(encoding="utf-8") + "\nThe schema is at baseline/schema.sql:5010.\n",
@@ -674,8 +959,8 @@ class OpenAskFields(Scratch):
 
     def test_notes_are_linked_once_the_ledger_says_where_they_are_published(self):
         self.in_a_repository()
-        self.decide("add", *ID_LINK, "--block", "lane 2 write-back")
-        self.decide("add", "--kind", "decided", "--question", "Workers push branches.", "--why", "Chosen by the editor.")
+        self.submit({**ID_LINK, "blocks": ["lane 2 write-back"]})
+        self.submit(decided("Workers push branches.", "the editor", "It keeps each lane apart."))
         for ident in ("D1", "D2"):
             self.decide("notes", ident)
         self.decide("publish-notes", "docs/notes.md")  # a path opens nothing from a page hosted elsewhere
@@ -694,7 +979,7 @@ class OpenAskFields(Scratch):
 
     def test_the_ledgers_named_links_are_under_the_title(self):
         self.in_a_repository()
-        self.decide("add", *ID_LINK)
+        self.submit(ID_LINK)
         self.assertNotIn("See also", self.page())
         self.decide("link", "Decisions 1 to 59, archive", "https://example.test/archive")
         self.decide("link", "A <local> file", "docs/old.md")  # only a web address is linked
@@ -703,20 +988,21 @@ class OpenAskFields(Scratch):
             ' See also: <a href="https://example.test/archive">Decisions 1 to 59, archive</a>.</p>'), meta)
 
     def test_a_ruling_row_gives_the_decision_whole(self):
-        long = "Is " + " ".join(f"word{n}" for n in range(28)) + " kept?"  # 30 words, the most add accepts
+        long = "Is " + " ".join(f"word{n}" for n in range(28)) + " kept?"  # 30 words, the most submit accepts
         self.assertGreater(len(long), 140)
-        self.decide("add", *ID_LINK[2:], "--question", long)
+        self.submit({**ID_LINK, "question": long})
         self.decide("shown", "D1", "--where", "reply 1")
-        self.decide("answer", "D1", "--source", "owner", "--where", "owner message", "--ruling", "Yes.")
+        self.answer("D1", "Yes.", "--where", "owner message")
         row, = re.findall(r"<tr id=.*?</tr>", panel(self.page(), "ruled"), re.S)
         self.assertIn(f"D1 {long} Answered", seen(row))
 
     def test_an_action_only_the_owner_can_take_is_drawn_as_numbered_steps(self):
-        self.decide("add", "--question", "Will you rotate the deploy key?",
-                    "--recommendation", "Rotate it today; it takes five minutes.",
-                    "--why", "The key expires on Friday and only the owner can create one.",
-                    "--now", "Deploys work until Friday.", "--step", "Open the host's settings and create a key.",
-                    "--step", "Paste it into the DEPLOY_KEY secret.", "--if-wait", "Deploys stop on Friday.")
+        self.submit({"template": "action", "question": "Will you rotate the deploy key?",
+                     "why": "The key expires on Friday and only the owner can create one.",
+                     "now": "Deploys work until Friday.",
+                     "steps": ["Open the host's settings and create a key.", "Paste it into the DEPLOY_KEY secret."],
+                     "if_wait": "Deploys stop on Friday.",
+                     "recommended": {"because": "Rotate it today; it takes five minutes."}})
         drawn, printed = self.labels("D1")
         self.assertEqual(drawn, ["Recommendation", "Why it's asked", "Now", "What you do", "If you wait", "Holding up"])
         self.assertEqual(drawn, printed)
@@ -725,11 +1011,10 @@ class OpenAskFields(Scratch):
         self.assertIn("If you wait Deploys stop on Friday. Holding up nothing yet", seen(card))
 
     def test_a_ruling_is_one_line(self):
-        self.decide("add", *ID_LINK)
+        self.submit(ID_LINK)
         self.decide("shown", "D1", "--where", "thread 3")
         words = "Keep the Object link.\n\nAlso:\n- " + "\n- ".join(f"reader {n} moves to the new column" for n in range(1, 12))
-        self.decide("answer", "D1", "--source", "owner", "--where", "owner message",
-                    "--ruling", words, "--at", "2026-11-05T10:00:00-06:00")
+        self.answer("D1", words, "--where", "owner message", "--at", "2026-11-05T10:00:00-06:00")
         ruled = panel(self.page(), "ruled")
         rows = re.findall(r"<tr id=.*?</tr>", ruled, re.S)
         self.assertEqual(len(rows), 1, rows)
@@ -762,7 +1047,7 @@ class OpenAskFields(Scratch):
         failed = [l for l in done.stdout.splitlines() if l.startswith("FAIL")]
         self.assertEqual(len(failed), 1, failed)  # the answered ask and the standing choice are not named
         self.assertRegex(failed[0], r'^FAIL D1 "Ship on Friday\?": .*recorded before cards had fields.*'
-                                    r"decisions\.py edit D1 --recommendation, --why, --now")
+                                    r"decisions\.py new --from D1 > <form file>, fill why .*then decisions\.py edit D1 <form file>")
         card = seen(card_on_page(self.page(), "D1"))
         for text in ["D1. Ship on Friday?", "Recommendation Ship Friday and backfill next week.",
                      "Options (a) Backfill first. (b) Ship now and backfill next week.",
@@ -770,8 +1055,12 @@ class OpenAskFields(Scratch):
             with self.subTest(text=text):
                 self.assertIn(text, card)
         self.assertNotIn("dry run", self.page())
-        self.decide("edit", "D1", "--why", "Finance asked for a tax region on every order.",
-                    "--now", "Only new orders fill it.", "--tradeoff", "One week of incomplete reports.")
+        def give_fields(form):
+            form.update(why="Finance asked for a tax region on every order.", now="Only new orders fill it.")
+            form["options"][0]["recommended"] = {"because": "The release stays on date.",
+                                                 "gives_up": "One week of incomplete reports."}
+
+        self.revise("D1", give_fields)
         self.assertEqual(self.check().returncode, 0, self.check().stdout)
         page = self.page()
         self.assertNotIn("recorded before cards had fields", page)
@@ -806,7 +1095,8 @@ class OwnerLosesNothing(Scratch):
 
     def test_detail_shows_every_field_of_the_ask(self):
         needs = seen(panel(self.html, "needs"))
-        for detail in [value for flag, value in zip(ID_LINK[::2], ID_LINK[1::2]) if flag != "--option"] + [
+        first = ID_LINK["options"][0]["recommended"]
+        for detail in [ID_LINK[name] for name in ("question", "why", "now")] + [*first.values()] + [
                 "(a) Keep the column pointing at the Object", "(b) Change the column to hold the source-record ID",
                 "Holding up lane 2 write-back", "Holding up nothing yet"]:
             with self.subTest(detail=detail):
@@ -815,8 +1105,8 @@ class OwnerLosesNothing(Scratch):
     def test_choices_open_to_veto_are_one_line_each(self):
         veto = panel(self.html, "research")
         self.assertEqual(len(re.findall(r"<li\b", veto)), 1, veto)
-        self.assertIn("D3. One active Book per Spine. Decided by the editor: a Spine shows one Book at a time for now. "
-                      "Reversible: the definition format allows more later.", seen(veto))
+        self.assertIn("D3. One active Book per Spine. Decided by the editor. a Spine shows one Book at a time for now. "
+                      "To undo: Allow more in the definition format.", seen(veto))
         self.assertNotIn("One source row", veto)
 
     def test_replaced_ruling_names_its_successor_in_both_views(self):
@@ -849,13 +1139,28 @@ class OwnerLosesNothing(Scratch):
         self.assertIn(html.escape(line.split(" Details: ")[0]), panel(self.html, "overview"))
         self.assertNotIn(str(self.tmp), self.html)
 
+    def test_the_overview_gives_the_recommended_option_with_its_reason_or_why_there_is_none(self):
+        unsure = {"template": "approval", "question": "Delete the staging copy?", "why": "It costs money every day.",
+                  "now": "Nobody has read it since May.", "options": [{"text": "Delete it."}, {"text": "Hold."}],
+                  "no_recommendation": "Only you know whether an audit needs it."}
+        self.submit(unsure)
+        overview = seen(panel(self.page(), "overview"))
+        self.assertIn("Recommended: (a) Keep the column pointing at the Object, and add a separate reference to the "
+                      "source record. The document stays linked to the shared Object.", overview)
+        self.assertIn("No recommendation: Only you know whether an audit needs it.", overview)
+        self.assertNotIn("Recommended: None.", overview)
+
     def test_bare_option_letter_is_spelled_out(self):
-        self.decide("edit", "D2", "--recommendation", "(a)")
+        key = "recommendation_as_written" if DECISIONS_MODULE.in_records(self.ledger) else "recommendation"
+        self.rewrite("D2", lambda _, ask: ask.update({key: "(a)"}))  # an older ledger kept one such as this
         self.assertIn("Recommended: (a) Keep the column pointing at the Object", panel(self.page(), "overview"))
 
     def test_text_is_escaped_and_only_web_links_render(self):
-        self.decide("edit", "D1", "--question", "<script>alert(1)</script> [x](javascript:alert(1))?",
-                    "--recommendation", "[x](javascript:alert(1)) <b>no</b>")
+        def script(form):
+            form["question"] = "<script>alert(1)</script> [x](javascript:alert(1))?"
+            form["options"][0]["recommended"]["because"] = "[x](javascript:alert(1)) <b>no</b>"
+
+        self.revise("D1", script)
         page = self.page()
         self.assertNotIn("<script>alert", page)
         self.assertNotIn('href="javascript', page)
@@ -919,9 +1224,9 @@ class SkillText(unittest.TestCase):
 
     def test_mapping_names_every_place_a_decision_sat(self):
         table = re.search(r"\| Where it sat .*?\n\n", self.DOCUMENT, re.S).group()
-        for place, command in [("Needs the owner, open", "add"), ("Holding up", "--block"),
-                               ("Decided by the editor", "--kind decided"),
-                               ("Answered by research", "--kind decided"), ("Owner ruled", "answer"),
+        for place, command in [("Needs the owner, open", "submit"), ("Holding up", "blocks"),
+                               ("Decided by the editor", "--template decided"),
+                               ("Answered by research", "--template decided"), ("Owner ruled", "answer"),
                                ("Decisions already approved", "answer"), ("Vetoed", "veto"),
                                ("Stopped", "withdraw")]:
             with self.subTest(place=place):
@@ -969,16 +1274,35 @@ class SkillText(unittest.TestCase):
                     self.assertRegex(sentence, r"only when `decision-needed` says so\.$")
         self.assertIn("card again only when `decision-needed` says so.", " ".join(self.TEXT.split()))
 
+    def test_an_ask_starts_from_the_bounded_lookups_and_never_the_whole_ledger(self):
+        text = " ".join((SKILL / "references/decisions.md").read_text(encoding="utf-8").split())
+        first = text.split("## Bring one question to the owner", 1)[1].split(" 2. ", 1)[0]
+        self.assertIn("`summary`", first)
+        self.assertIn("`find <words> --all`", first)
+        self.assertNotIn("`list`", first)
+
     def test_every_flag_the_text_names_exists(self):
         help_text = {script.name: "".join(
             run(script, *sub, "--help", cwd=SKILL).stdout for sub in subs)
             for script, subs in [(SCRIPT, [["check"], ["overview"], ["parse"]]),
-                                 (DECISIONS, [["add"], ["answer"], ["veto"], ["withdraw"], ["edit"], ["shown"],
-                                              ["summary"], ["list"], ["publish"], ["card"], ["notes"]])]}
+                                 (DECISIONS, [["new"], ["submit"], ["replace"], ["import"], ["answer"], ["veto"],
+                                              ["withdraw"], ["edit"], ["shown"], ["summary"], ["list"], ["publish"], ["card"], ["notes"]])]}
         text = "\n".join(p.read_text(encoding="utf-8") for p in [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md"))])
         for script, flag in set(re.findall(r"(record\.py|decisions\.py) [^`\n]*?(--[a-z-]+)", text)):
             with self.subTest(script=script, flag=flag):
                 self.assertIn(flag, help_text[script])
+
+
+class OneHomeVersion7(OneHome):
+    LAYOUT = "version 7"
+
+
+class OpenAskFieldsVersion7(OpenAskFields):
+    LAYOUT = "version 7"
+
+
+class OwnerLosesNothingVersion7(OwnerLosesNothing):
+    LAYOUT = "version 7"
 
 
 @unittest.skipUnless(os.environ.get("TRACKING_BROWSER_TEST") == "1" and shutil.which("agent-browser"),
