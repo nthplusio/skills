@@ -1,7 +1,8 @@
 # Estimating from the code
 
-How to turn a scope list into hours you can defend when someone asks where a
-number came from.
+How to turn a scope list into effort you can defend when someone asks where a
+number came from. "Hours" stands for whichever unit the place prices in. For a
+fixed price, estimate the effort the same way and keep it out of the document.
 
 ## Contents
 
@@ -15,20 +16,20 @@ number came from.
 
 ## Calibrate to the team, not to the industry
 
-Estimating guides encode a delivery model. If the team's differs — AI-assisted
-implementation is the common case, and it can run at a large multiple of
-hand-written pace — every number inherited from those guides is wrong by that
-multiple, in the client's disfavour.
+Estimating guides encode a delivery model. When the team's differs, because of
+its tools, its seniority, or how well it knows the system, every number
+inherited from those guides is wrong by that multiple.
 
-You cannot detect the multiplier from the repository. Ask for an anchor: one
-recent item, what it involved, and what it actually took. Size everything
+You cannot see the multiplier in the code. Find an anchor where the place keeps
+its actuals, or ask for one: a recent item, what it involved, and what it took. Size everything
 relative to that, and if the user later corrects the scale, rescale
 proportionally rather than re-deriving.
 
-Whatever the multiplier, say on the page why the hours look the way they do.
-A reader who sees nine hours for work described as touching four layers will
-assume you misunderstood the scope unless a sentence explains it. State the
-delivery model plainly and say whether the saving is passed on or kept.
+When you know why the hours look the way they do, say it in one sentence under
+the cost table. A reader who sees nine hours for work described as touching four
+layers will assume you misunderstood the scope unless a sentence explains it.
+State the delivery model plainly, without naming tools, and say whether the
+saving is passed on or kept.
 
 ## Read before you size
 
@@ -44,12 +45,13 @@ Question three is where estimates go wrong. A content-model change propagates
 into every renderer; a new field propagates into every form that writes the
 record. Count those surfaces before writing a number.
 
-Useful opening moves:
+Useful opening moves, in the names and patterns the project's own language and
+framework use:
 
 ```bash
-rg -n '<Entity>' <schema-files>               # the schema files of whatever ORM the project uses
-rg -l '<entity>\.(find|create|update|delete)' --glob '!**/*test*'
-rg -c 'export (default )?function|export const' <ui-directory>
+rg -n '<Entity>' <where the data is defined>
+rg -l '<how this code reads or writes the entity>' <place> --glob '!**/*test*'
+rg -c '<how this code declares a screen or endpoint>' <place>
 ```
 
 Counting the call sites of the thing you intend to change is the single most
@@ -58,8 +60,10 @@ call sites and a change behind fifty are not the same change.
 
 ## What the code tells you that the ticket does not
 
-Patterns worth naming on the page when you find them, because each one explains
-a number that would otherwise look arbitrary:
+Patterns worth naming when you find them, because each one explains a number
+that would otherwise look arbitrary. The one behind the largest or most
+surprising line goes under the cost table in a sentence. The rest go in the
+document for the technical reader.
 
 **Dead scaffolding.** A column, enum, or flag that exists and nothing reads.
 Grep for it excluding generated code. If nothing consults it, the item is
@@ -78,7 +82,7 @@ reason a cheap-sounding item is not cheap.
 
 **The shared surface.** Several items landing in the same file or component.
 Worth pairing them in the sequencing so the surface is touched once. Name the
-pairing on the page — it reads as competence and it is true.
+pairing under the stage table — it reads as competence and it is true.
 
 ## Ranges, and what the two ends mean
 
@@ -94,8 +98,8 @@ comparing two proposals reads the padding as the price.
 
 Keep the ratio between the ends proportional to what you actually do not know.
 A well-understood item is a narrow range. An item with an unresolved
-architectural fork inside it is a wide one — or belongs in the unpriced
-section instead.
+architectural fork inside it is a wide one — or belongs under **Not priced
+yet** instead.
 
 ## Points and hours are different currencies
 
@@ -112,8 +116,9 @@ and explain the revised estimate in the authorized update.
 
 ## Items you cannot price yet
 
-An item belongs in its own unpriced section when a decision that is not yours
-would change the number by more than the range would cover. Two common shapes:
+An item belongs under **Not priced yet** in the cost section when a decision
+that is not yours would change the number by more than the range would cover.
+Two common shapes:
 
 - **The client owes an answer.** Logistics, policy, which of three behaviours
   they want. Write the specific questions down; usually there are fewer than

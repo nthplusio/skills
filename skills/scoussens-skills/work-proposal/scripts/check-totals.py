@@ -8,21 +8,26 @@ row, and — given a rate — checks money equals hours times rate on every row.
 
 Real proposals carry discount and credit rows, footers that hold two unrelated
 lines, and cells spanning several columns. Checks report CHECKED, FAIL, or
-UNVERIFIED rather than certifying arithmetic that could not be read.
+UNVERIFIED rather than certifying arithmetic that could not be read. A table of
+words, such as stages or risks, is SKIPPED when another table holds figures.
 
 Usage:
     check-totals.py proposal.html
     check-totals.py proposal.html --rate 100
     check-totals.py proposal.md --rate 100 --strict
+    check-totals.py proposal.md --rate 800 --unit days --currency CHF
 
 Exit status is 1 if any check fails. --strict also fails on UNVERIFIED.
 Exit 0 without --strict can include unverified arithmetic; read the report.
-Use an Hours (or Hrs) header to identify the hours column for --rate.
+Use an Hours (or Hrs) header to identify the effort column for --rate, or name
+another unit with --unit. The symbols $ € £ ¥ ₹ mark money; --currency adds a
+code or symbol. Numbers read as 1,234.50, and any other style is UNVERIFIED.
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import math
 import re
 import sys
@@ -30,38 +35,61 @@ from dataclasses import dataclass, field
 
 DASHES = "-‐‑‒–—"
 MINUS = "−–—-"
-NUM = r"\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
-RANGE_RE = re.compile(rf"{NUM}\s*(?:&ndash;|&mdash;|[{DASHES}])\s*{NUM}")
-SINGLE_RE = re.compile(rf"^\s*[{MINUS}]?\s*{NUM}\s*$")
+SYMBOLS = ["$", "€", "£", "¥", "₹"]
+# Two decimals at most: "1.200" is a thousand elsewhere, so it is not guessed at.
+DIGITS = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
 CELL_RE = re.compile(r"<t([hd])\b([^>]*)>(.*?)</t\1>", re.S | re.I)
+MONEY_HEADER = re.compile(r"\b(cost|price|amount|fee)\b", re.I)
 COLSPAN_RE = re.compile(r"colspan\s*=\s*[\"']?(\d+)", re.I)
+# A stage number such as "2" or "1–3", which is a label and not a figure.
+STAGE = re.compile(rf"\d{{1,2}}(?:\s*[{DASHES}]\s*\d{{1,2}})?")
+# A short cell that holds an amount this script can't read, such as "kr 1.500,-".
+AMOUNT = re.compile(rf"(?:[^\W\d]{{1,4}}\.?\s*)?\d[{DASHES}\d\s.,'’]*(?:[^\W\d]{{1,4}}\.?)?")
+DATE = re.compile(r"(?:\d{1,2}[-./]){0,2}\b(?:19|20)\d{2}\b(?:[-./]\d{1,2}){0,2}")
+
+
+@dataclass(frozen=True)
+class Style:
+    """How one document writes money and effort."""
+
+    unit: str = "hours"
+    currency: str = ""
+
+    @property
+    def money(self) -> str:
+        """Regular expression for one currency mark."""
+        return "(?:" + "|".join(map(re.escape, filter(None, [self.currency, *SYMBOLS]))) + ")"
+
+    @property
+    def effort(self) -> re.Pattern:
+        words = r"hours?|hrs?" if self.unit == "hours" else re.escape(self.unit.rstrip("s")) + "s?"
+        return re.compile(rf"\b(?:{words})\b", re.I)
+
+    def marks(self, cell: str) -> set[str]:
+        return set(re.findall(self.money, clean(cell)))
+
 
 
 def clean(s: str) -> str:
-    s = re.sub(r"<[^>]+>", " ", s)
-    for a, b in (("&ndash;", "–"), ("&mdash;", "—"), ("&minus;", "−"),
-                 ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">")):
-        s = s.replace(a, b)
-    return re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
 
 
-def parse_cell(cell: str) -> tuple[float, float] | None:
+def parse_cell(cell: str, style: Style) -> tuple[float, float] | None:
     """Return (low, high) for a numeric cell, or None if it isn't numeric."""
     text = clean(cell)
-    if not text:
-        return None
-    negative = bool(re.match(rf"^[{MINUS}]\s*\$?\s*[\d]", text))
-    m = RANGE_RE.fullmatch(text)
-    if m:
-        lo, hi = (float(m.group(i).replace(",", "")) for i in (1, 2))
+    mark = f"{style.money}?"
+    num = rf"{mark}\s*{DIGITS}\s*{mark}"
+    single = re.fullmatch(rf"([{MINUS}]?)\s*{num}", text)
+    span = re.fullmatch(rf"{num}\s*[{DASHES}]\s*{num}", text)
+    if span:
+        lo, hi = (float(v.replace(",", "")) for v in span.groups())
+    elif single:
+        lo = hi = float(single.group(2).replace(",", ""))
     else:
-        m = SINGLE_RE.match(text)
-        if not m:
-            return None
-        lo = hi = float(m.group(1).replace(",", ""))
+        return None
     if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
         return None
-    return (-lo, -hi) if negative else (lo, hi)
+    return (-lo, -hi) if single and single.group(1) else (lo, hi)
 
 
 def expand(row_html: str) -> list[str]:
@@ -140,12 +168,33 @@ def markdown_tables(src: str) -> list[Table]:
     return out
 
 
-def fmt(v: tuple[float, float], money: bool) -> str:
-    f = lambda x: ("$" if money else "") + f"{x:,.2f}".rstrip("0").rstrip(".")
+def fmt(v: tuple[float, float], mark: str | None) -> str:
+    mark = (mark or "") + (" " if mark and mark[-1:].isalpha() else "")
+    f = lambda x: mark + f"{x:,.2f}".rstrip("0").rstrip(".")
     return f(v[0]) if abs(v[0] - v[1]) < 0.005 else f"{f(v[0])}–{f(v[1])}"
 
 
-def analyse(t: Table, rate: float | None, tol: float):
+def is_figure(cell: str, style: Style) -> bool:
+    """True for money, a number, or an amount in a style this script can't read."""
+    text = clean(cell)
+    if style.marks(text):
+        return True
+    if STAGE.fullmatch(text):
+        return False
+    if parse_cell(text, style):
+        return True
+    text = DATE.sub("", text)
+    return bool(AMOUNT.fullmatch(text)) and len(re.findall(r"\d", text)) >= 3
+
+
+def has_figures(t: Table, style: Style) -> bool:
+    """True when a table has a total row, a money or effort column, or any figure."""
+    if t.footer or any(MONEY_HEADER.search(h) or style.effort.search(h) for h in t.headers):
+        return True
+    return any(is_figure(c, style) for r in t.body for c in r)
+
+
+def analyse(t: Table, rate: float | None, tol: float, style: Style):
     """Return (failures, notes, summary_line)."""
     fails: list[str] = []
     notes: list[str] = []
@@ -153,16 +202,20 @@ def analyse(t: Table, rate: float | None, tol: float):
     head = lambda c: (t.headers[c].strip() if c < len(t.headers) and t.headers[c].strip()
                       else f"column {c + 1}")
 
-    money_cols = {
-        c for c in range(width)
-        if any(c < len(r) and "$" in r[c] for r in t.body + t.footer)
-        or re.search(r"\b(cost|price|amount|fee)\b", head(c), re.I)
-    }
-    hours_cols = {c for c in range(width) if re.search(r"\b(hours?|hrs?)\b", head(c), re.I)}
+    marks = {c: set().union(*(style.marks(r[c]) for r in t.body + t.footer if c < len(r)))
+             for c in range(width)}
+    money_cols = {c for c in range(width) if marks[c] or MONEY_HEADER.search(head(c))}
+    hours_cols = {c for c in range(width) if style.effort.search(head(c))}
+    mixed = {c for c in range(width) if len(marks[c]) > 1}
+    for c in sorted(mixed):
+        notes.append(f"UNVERIFIED '{head(c)}' mixes currencies: {' '.join(sorted(marks[c]))}")
+    shown = lambda v, c: fmt(v, min(marks[c], default=""))
 
     sums: dict[int, tuple[float, float]] = {}
     for c in range(width):
-        vals = [v for v in (parse_cell(r[c]) for r in t.body if c < len(r)) if v]
+        if c in mixed:
+            continue
+        vals = [v for v in (parse_cell(r[c], style) for r in t.body if c < len(r)) if v]
         if len(vals) != len(t.body):
             if vals or c in money_cols | hours_cols:
                 notes.append(f"UNVERIFIED '{head(c)}' has missing or nonnumeric body cells")
@@ -173,8 +226,8 @@ def analyse(t: Table, rate: float | None, tol: float):
 
     ambiguous = len(t.footer) > 1 or t.has_negative
     for frow in t.footer:
-        for c in sorted(set(sums) | money_cols | hours_cols):
-            stated = parse_cell(frow[c]) if c < len(frow) else None
+        for c in sorted((set(sums) | money_cols | hours_cols) - mixed):
+            stated = parse_cell(frow[c], style) if c < len(frow) else None
             if stated is None:
                 notes.append(f"UNVERIFIED '{head(c)}' has no numeric stated total")
                 continue
@@ -184,28 +237,28 @@ def analyse(t: Table, rate: float | None, tol: float):
             ok = abs(stated[0] - got[0]) <= tol and abs(stated[1] - got[1]) <= tol
             if ambiguous:
                 notes.append(
-                    f"UNVERIFIED '{head(c)}' footer says {fmt(stated, c in money_cols)}, "
-                    f"rows sum to {fmt(got, c in money_cols)} "
+                    f"UNVERIFIED '{head(c)}' footer says {shown(stated, c)}, "
+                    f"rows sum to {shown(got, c)} "
                     f"({'credit or discount row present' if t.has_negative else 'multi-line footer'})"
                 )
             elif ok:
-                notes.append(f"CHECKED '{head(c)}' total {fmt(stated, c in money_cols)} matches the rows")
+                notes.append(f"CHECKED '{head(c)}' total {shown(stated, c)} matches the rows")
             else:
                 fails.append(
-                    f"{t.label}: '{head(c)}' total says {fmt(stated, c in money_cols)} "
-                    f"but the rows sum to {fmt(got, c in money_cols)}"
+                    f"{t.label}: '{head(c)}' total says {shown(stated, c)} "
+                    f"but the rows sum to {shown(got, c)}"
                 )
 
     if rate is not None:
         if len(hours_cols) != 1 or not money_cols or hours_cols & money_cols:
-            notes.append("UNVERIFIED hours × rate needs one Hours/Hrs column and a separate money column")
+            notes.append(f"UNVERIFIED {style.unit} × rate needs one {style.unit.capitalize()} column and a separate money column")
         else:
             hc = next(iter(hours_cols))
-            for mc in sorted(money_cols):
+            for mc in sorted(money_cols - mixed):
                 good, bad, skipped = [], [], []
                 for i, r in enumerate(t.body, 1):
-                    money = parse_cell(r[mc]) if mc < len(r) else None
-                    hours = parse_cell(r[hc]) if hc < len(r) else None
+                    money = parse_cell(r[mc], style) if mc < len(r) else None
+                    hours = parse_cell(r[hc], style) if hc < len(r) else None
                     if money is None or hours is None or min(*money, *hours) < 0:
                         skipped.append(i)
                         continue
@@ -222,13 +275,13 @@ def analyse(t: Table, rate: float | None, tol: float):
                     notes.append(f"CHECKED '{head(mc)}' = '{head(hc)}' × {rate:g} on row(s) "
                                  + ", ".join(map(str, good)))
                 if skipped:
-                    notes.append(f"UNVERIFIED '{head(mc)}' hours × rate on row(s) "
+                    notes.append(f"UNVERIFIED '{head(mc)}' {style.unit} × rate on row(s) "
                                  + ", ".join(map(str, skipped)) + " (missing, nonnumeric, or credit cells)")
 
     if not notes and not fails:
-        notes.append("UNVERIFIED no stated totals or checkable hours × rate")
+        notes.append(f"UNVERIFIED no stated totals or checkable {style.unit} × rate")
 
-    cols = ", ".join(f"{head(c)} {fmt(v, c in money_cols)}" for c, v in sorted(sums.items()))
+    cols = ", ".join(f"{head(c)} {shown(v, c)}" for c, v in sorted(sums.items()))
     summary = f"{t.label}: {len(t.body)} rows | {cols or 'no numeric columns'}"
     return fails, notes, summary
 
@@ -237,13 +290,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file")
-    ap.add_argument("--rate", type=float, help="hourly rate; checks money == hours * rate")
+    ap.add_argument("--rate", type=float, help="price of one unit; checks money == effort * rate")
+    ap.add_argument("--unit", default="hours", help="unit in the effort column's header (default hours)")
+    ap.add_argument("--currency", default="", help="currency code or symbol beside $ € £ ¥ ₹, such as CHF")
     ap.add_argument("--tolerance", type=float, default=0.51, help="rounding slack (default 0.51)")
     ap.add_argument("--strict", action="store_true", help="also fail on UNVERIFIED")
     args = ap.parse_args()
     for name, value in (("rate", args.rate), ("tolerance", args.tolerance)):
         if value is not None and (not math.isfinite(value) or value < 0):
             ap.error(f"--{name} must be finite and nonnegative")
+    if not re.fullmatch(r"[^\W\d_]+", args.unit):
+        ap.error("--unit must be one word, such as days")
+    if args.currency and (re.search(r"[\d\s.,]", args.currency) or args.currency in DASHES + MINUS):
+        ap.error("--currency must be a code or symbol, such as CHF")
+    style = Style(args.unit.lower(), args.currency)
 
     try:
         src = open(args.file, encoding="utf-8").read()
@@ -257,8 +317,12 @@ def main() -> int:
         return 1 if args.strict else 0
 
     fails, eyes, checked = [], [], 0
+    any_figures = any(has_figures(t, style) for t in tables)
     for t in tables:
-        f, n, summary = analyse(t, args.rate, args.tolerance)
+        if any_figures and not has_figures(t, style):
+            print(f"{t.label}: {len(t.body)} rows\n    SKIPPED no figures to check\n")
+            continue
+        f, n, summary = analyse(t, args.rate, args.tolerance, style)
         print(summary)
         for line in n:
             print(f"    {line}")

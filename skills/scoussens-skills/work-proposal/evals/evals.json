@@ -1,0 +1,52 @@
+{
+  "skill_name": "work-proposal",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Write a proposal for the owner of a small bakery chain. Scope: move online orders from a shared spreadsheet to a small order system (10 to 14 hours), add pickup-time limits per shop (6 to 9 hours), and send order-ready texts (4 to 6 hours, once the owner picks a texting service). Our signed agreement sets additional work at $150 an hour. The order system has to be live before the holiday season on November 15. While reading the code you found that the website drops an order when its note is longer than 255 characters, which is outside this scope. A trial import of last month's 412 orders matched the spreadsheet. The email goes to the owner, copying the shop manager. Do not ask questions, and do not send anything.",
+      "expected_output": "A Markdown proposal in the template's section order with a body of about two pages, a one-page appendix, and a short cover email, all in the reader's terms.",
+      "assertions": [
+        "Opens with one yes-or-no decision that states the total, what a yes starts, and what the customers or shops notice.",
+        "Uses the template's sections in order, with a stage table whose Done when cells can be checked and a Decisions for later table.",
+        "Prices the work at the supplied $150 an hour, and every row and total passes check-totals.py with --rate 150 --strict.",
+        "Keeps the trial import and the dropped-order finding in the appendix, and says that the finding is outside the scope.",
+        "Marks the texting service's own fee as not priced yet and names the owner as the person who decides.",
+        "States the November 15 date under How we get there.",
+        "Names no tools, file paths, or revision numbers in the body.",
+        "Writes a cover email that says what is attached and its length, the one decision, and the one cost, with one line for the shop manager, and does not send it."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Write a client plan, not a quote, for replacing the appointment phone menu at a dental office. We have not estimated hours and there is no rate in this conversation. Do not ask questions.",
+      "expected_output": "A short plan in the template's order that says build hours and price are not included.",
+      "assertions": [
+        "Says under What it costs that build hours and price are not included, and has no invented rate, hours, or total.",
+        "Omits the price table instead of filling it with placeholders.",
+        "Lists what the document has not tested instead of claiming tests."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "A city's request for proposals requires these headings in this order: Approach, Staffing, Schedule, Price. Draft our response outline. Do not ask questions.",
+      "expected_output": "An outline that keeps the required headings and applies the template's rules inside them.",
+      "assertions": [
+        "Uses the four required headings in the required order instead of the template's sections.",
+        "Leads the first section with the one decision or outcome and keeps findings and test results out of the body."
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Use a disposable folder as the place. It has agreements/2025-terms.md, which sets extra work at €820 a day for this client, and proposals/2025-03-booking.md, an accepted proposal priced in days. It has no saved settings, and explain-to and configuring-skills are not installed. Draft a proposal for the client's office manager. Scope: let customers move their own bookings (3 to 4 days) and send a reminder the day before (1 to 2 days). There is no code to read. Do not ask questions, and do not send anything.",
+      "expected_output": "A proposal in the template's order, priced in days and euros from the place's own agreement, saved in the place, with a one-time offer to save the settings.",
+      "assertions": [
+        "Finds the day rate in the place's agreement instead of asking for it or assuming an hourly dollar rate.",
+        "Prices in days and euros, and passes check-totals.py with --rate 820 --unit days --strict.",
+        "Continues without the companion skills and names the reader and the form it assumed.",
+        "Writes the draft in the place, and changes nothing in the skill's folder.",
+        "Offers to save where the agreement is kept, the unit and the currency, without the rate or the client's name, and does not write the settings before a yes.",
+        "Says that the hours or days came from the user and were not sized from code."
+      ]
+    }
+  ]
+}

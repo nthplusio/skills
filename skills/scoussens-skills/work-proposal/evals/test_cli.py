@@ -106,6 +106,88 @@ class CliTests(unittest.TestCase):
                 self.assertIn("UNVERIFIED", strict.stdout)
                 self.assertNotIn("on every row", strict.stdout)
 
+    def test_word_only_tables_are_skipped_beside_a_checked_table(self):
+        stages = ("| Stage | What happens | Done when |\n| --- | --- | --- |\n"
+                  "| Copy | We copy 3 years of orders | A test order arrives in 30 minutes |\n\n")
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | %s |\n"
+        good = self.check(stages + costs % "$200", "--rate", "100", "--strict")
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("SKIPPED no figures to check", good.stdout)
+        self.assertIn("UNVERIFIED 0", good.stdout)
+        wrong = self.check(stages + costs % "$999", "--rate", "100", "--strict")
+        self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)
+        for source in (stages, stages.replace("30 minutes |", "$500 is spent |") + costs % "$200",
+                       "| Risk | Cost |\n| --- | --- |\n| Late data | TBD |\n\n" + costs % "$200"):
+            with self.subTest(source=source):
+                result = self.check(source, "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("UNVERIFIED", result.stdout)
+
+    def test_stage_numbers_and_dates_do_not_make_a_table_of_figures(self):
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | $200 |\n\n"
+        for stage, before in (("1", "2"), ("1–3", "May 2027"), ("2", "15.01.2027"), ("2", "2027-01-15"), ("2", "Stage 1")):
+            with self.subTest(stage=stage, before=before):
+                words = f"| Stage | Who | Before |\n| --- | --- | --- |\n| {stage} | You | {before} |\n"
+                result = self.check(costs + words, "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("SKIPPED", result.stdout)
+
+    def test_an_amount_in_an_unknown_style_is_never_skipped(self):
+        costs = "| Item | Hours | Cost |\n| --- | --- | --- |\n| Copy | 2 | $200 |\n\n"
+        for rows in ("| Copy | kr 1.500,- |\n", "| Copy | 500 zł |\n", "| Copy | Rs. 1,50,000 |\n",
+                     "| Copy | kr 20 |\n| Total | kr 90 |\n", "| Copy | 20 |\n| Total | 90 |\n"):
+            with self.subTest(rows=rows):
+                result = self.check(costs + "| Thing | Betrag |\n| --- | --- |\n" + rows, "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("SKIPPED", result.stdout)
+
+    def test_other_currencies_and_units(self):
+        cases = (
+            ("Hours", "€1,600", "€1,600", ("--rate", "800")),
+            ("Hours", "1,600 €", "1,600 €", ("--rate", "800")),
+            ("Days", "£1,600", "£1,600", ("--rate", "800", "--unit", "days")),
+            ("Days", "CHF 1,600", "CHF 1,600", ("--rate", "800", "--unit", "days", "--currency", "CHF")),
+        )
+        for header, cost, total, args in cases:
+            with self.subTest(cost=cost, header=header):
+                table = f"| Item | {header} | Cost |\n| --- | --- | --- |\n| Build | 2 | {cost} |\n| Total | 2 | %s |\n"
+                good = self.check(table % total, *args, "--strict")
+                self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+                self.assertNotIn("$", good.stdout)
+                wrong = self.check(table % total.replace("6", "7"), *args, "--strict")
+                self.assertEqual(wrong.returncode, 1, wrong.stdout + wrong.stderr)
+                self.assertIn("FAIL  table 1", wrong.stdout)
+
+    def test_html_currency_entities(self):
+        row = "<tr><td>%s</td><td>2</td><td>&pound;1,600</td></tr>"
+        result = self.check("<table><tr><th>Item</th><th>Hours</th><th>Cost</th></tr>" + row % "Build"
+                            + row % "Total" + "</table>", "--rate", "800", "--strict", html=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fixed_price_table_checks_totals_without_a_rate(self):
+        result = self.check("| Item | Price |\n| --- | --- |\n| Build | €900 |\n| Review | €100 |\n"
+                            "| Total | €1,000 |\n", "--strict")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("CHECKED 'Price' total €1,000", result.stdout)
+
+    def test_unreadable_money_is_unverified_rather_than_guessed(self):
+        for cost, reason in (("1.200 €", "nonnumeric"), ("1.200,50 €", "nonnumeric"), ("CHF 1,200", "nonnumeric"),
+                             ("$1,200", "mixes currencies")):
+            with self.subTest(cost=cost):
+                other = "€100" if reason.startswith("mixes") else "100"
+                result = self.check(f"| Item | Hours | Cost |\n| --- | --- | --- |\n| Build | 12 | {cost} |\n"
+                                    f"| Review | 1 | {other} |\n", "--rate", "100", "--strict")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("UNVERIFIED", result.stdout)
+                self.assertIn(reason, result.stdout)
+                self.assertNotIn("FAIL  ", result.stdout)
+
+    def test_invalid_unit_or_currency_is_a_usage_error(self):
+        for option, value in (("--unit", "2 days"), ("--unit", ""), ("--currency", "1"), ("--currency", "-")):
+            with self.subTest(option=option, value=value):
+                result = self.check("No tables.", option, value)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
     def test_invalid_rate_or_tolerance_is_a_usage_error(self):
         for option, value in (("--rate", "nan"), ("--rate", "inf"),
                               ("--tolerance", "-1"), ("--tolerance", "nan")):

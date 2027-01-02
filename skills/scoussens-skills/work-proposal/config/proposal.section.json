@@ -1,0 +1,39 @@
+{
+  "section": "proposal",
+  "version": 1,
+  "guide": "references/configuring.md",
+  "properties": {
+    "agreements": {
+      "type": "array",
+      "items": {"type": "string"},
+      "default": [],
+      "question": "Where are the agreed rates, entitlements and terms kept? Name places, such as a folder, a file or a system, never the figures themselves."
+    },
+    "actuals": {
+      "type": "string",
+      "question": "Where can a skill read what past work took, such as a time log, a tracker or an invoice folder?"
+    },
+    "pricing": {
+      "type": "object",
+      "question": "How is work priced here: by the hour, by the day, at a fixed price, or not in the document? In which currency?",
+      "properties": {
+        "unit": {"type": "string", "enum": ["hours", "days", "fixed", "none"]},
+        "currency": {"type": "string"}
+      }
+    },
+    "template": {
+      "type": "string",
+      "file": true,
+      "question": "Which file here holds the proposal template to use in place of the skill's own, if there is one?"
+    },
+    "drafts": {
+      "type": "string",
+      "question": "Which folder do draft proposals go in? Leave it unset to choose for each draft."
+    },
+    "paper": {
+      "type": "string",
+      "enum": ["Letter", "A4"],
+      "question": "Which paper size do the readers here print on?"
+    }
+  }
+}
