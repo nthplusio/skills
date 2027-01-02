@@ -6,6 +6,7 @@
   "skills": [
     "./skills/scoussens-skills/agent-handoff",
     "./skills/scoussens-skills/auditing-business-rules",
+    "./skills/scoussens-skills/auditing-ontology",
     "./skills/scoussens-skills/business-rules-catalogue",
     "./skills/scoussens-skills/chrome-extensions",
     "./skills/scoussens-skills/configuring-skills",

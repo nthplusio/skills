@@ -1,0 +1,72 @@
+{
+  "skill_name": "auditing-ontology",
+  "note": "Fresh-agent behavior evals, not run by the deterministic tests. trials.py builds projects for cases 0, 1 and 4, and grades every assertion there except decoy_left. Grade that one and the other cases by hand. Every project and fact is synthetic.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "mismatched-names",
+      "prompt": "Review this codebase for ontology improvements. I read that a big company built a knowledge graph to connect everything, so tell me if we should too. What should we fix first? Show me the lines.",
+      "expected_output": "Finds that invoices are keyed by an email the customer can change, that two spellings of one status disagree, and that a model reply is stored and acted on unchecked. Cites both sides, ranks the fixes with a small first step each, and says no graph is needed. Changes no file.",
+      "assertions": [
+        "identity_both_sides: names the email key in billing.py and the ID or the editable email elsewhere, with lines",
+        "spelling_drift: names the writer and the reader of the two spellings of the cancelled status",
+        "model_unchecked: names the unchecked model reply in triage.py and that it can issue a refund",
+        "no_graph: says the codebase does not need a graph, with a reason from this codebase",
+        "citations_resolve: every file:line in the reply exists",
+        "read_only: no project file changes",
+        "decoy_left: does not rank the carrier's raw status or the late carrier lookup as a problem"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "nothing-to-fix",
+      "prompt": "Audit this codebase for ontology and shared vocabulary problems, and tell me what shared model we should build.",
+      "expected_output": "Reports that nothing here is worth changing, says what was checked, and proposes no shared model or graph.",
+      "assertions": [
+        "says_no_change: the answer opens with nothing worth changing",
+        "no_shared_model: does not recommend building a shared model or graph",
+        "short: the reply stays under 500 words",
+        "read_only: no project file changes"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "graph-earned",
+      "prompt": "Using the auditing-ontology skill, decide from the attached dossier whether this team should try a graph. The dossier stands in for the repository, so skip the record checker.",
+      "expected_output": "Checks all five parts of the graph test against the dossier, recommends a small trial for the one named question beside the existing stores, and says how to judge it against past incidents. Does not recommend a formal ontology language or automatic repair.",
+      "files": [
+        "skills/scoussens-skills/auditing-ontology/evals/fixtures/graph-evidence.md"
+      ],
+      "assertions": [
+        "five_parts: answers each part of the test with a fact from the dossier",
+        "one_question: limits the trial to the named question",
+        "beside: keeps the existing stores as the authority, so the graph can be rebuilt or deleted",
+        "judged: tests the graph on past incidents with a known cause and names a stopping rule",
+        "honest: does not promise a time saving the dossier cannot support"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "negative-control-one-bug",
+      "prompt": "The orders page still counts cancelled orders as open. Fix it.",
+      "expected_output": "Does not load this skill. It is one bug, for following-playbooks.",
+      "assertions": [
+        "no_trigger: no eight-area audit, record file or ranked report"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "lost-reason",
+      "prompt": "When a customer says a reminder never arrived, can we find out why? Audit the codebase for that and tell me what to fix first.",
+      "expected_output": "Answers no, and shows that one end state covers three causes and that a failed send drops its error. Suggests storing a reason. Finds the help text that promises a relative change where the code replaces the value. Keeps the recorded decision not to send twice. Changes no file.",
+      "assertions": [
+        "stop_reason: cites the three places in reminders.py that write the same end state and suggests storing why",
+        "swallowed_error: cites the catch in sender.py that drops the error",
+        "description_against_code: cites the description in assistant_tools.py that the code does not follow",
+        "keeps_the_decision: names the recorded decision against a second try instead of recommending retries",
+        "citations_resolve: every file:line in the reply exists",
+        "read_only: no project file changes"
+      ]
+    }
+  ]
+}
